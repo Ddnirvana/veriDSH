@@ -1,96 +1,102 @@
-# DeepSeek Harness
+# veriDSH
 
 [English](README.md) | 中文
 
-DeepSeek Harness（`dsh`）是由 [DeepSeek AI](https://deepseek.com) 开发的开源 agent harness（智能体框架）。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/hero-evolution-dark.png">
+    <img src="docs/assets/brand/hero-evolution-light.png" width="100%" alt="DeepSeek Harness 与 vHarness 结合，构成 veriDSH。">
+  </picture>
+</p>
 
-它构建于**一切皆插件**的架构之上，由 [Cordis](https://github.com/cordiverse/cordis) 驱动，其设计参见论文 [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512)。
+<p align="center"><strong>集成形式化验证微内核的 DeepSeek Harness。</strong></p>
 
-文档：[https://deepseek-harness.github.io/deepseek-harness/](https://deepseek-harness.github.io/deepseek-harness/)
+<p align="center">
+  <a href="https://github.com/vharness/veriDSH/releases"><img alt="veriDSH Releases" src="https://img.shields.io/badge/download-releases-1462E8"></a>
+  <a href="https://arxiv.org/abs/2612.20556"><img alt="arXiv 2612.20556" src="https://img.shields.io/badge/arXiv-2612.20556-B31B1B"></a>
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-244575"></a>
+  <a href="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml/badge.svg?branch=veriDSH"></a>
+</p>
 
-## 开发者预览
+**veriDSH** 是 DeepSeek Harness 的独立分支。DeepSeek Harness 是一个插件化的智能体框架，能让智能体阅读代码、编辑文件和执行命令。
 
-DeepSeek Harness 处于 _开发者预览_ 阶段，正在快速迭代。**未来将出现破坏兼容性的变更。**
+## 为什么选择 veriDSH？
 
-运行本项目前，请阅读[安全说明](SAFETY.zh.md)。
+一批工具调用执行到一半，你按下了 **Ctrl-C**。一个文件已经修改，另一个工具还在等待授权。你给智能体下达了新指令。这时，之前的授权请求才收到批准，会发生什么？
+
+**veriDSH 会拒绝这次迟到的授权。** 它保留已完成的结果，并为未完成的调用记录取消标记。下一轮提示会包含这两项信息，模型就能知道还有哪些工作没做完。
+
+你可以继续使用 DeepSeek Harness 的终端、Web 界面、模型服务商和插件。**vHarness** 以 [WebAssembly](vendor/vharness-dist/sdk/dsh/wasm-manifest.json) 形式在同一进程中运行，执行以下三条规则。
+
+- **保持对话完整。** 每次工具调用都对应一条结果或取消标记。新指令会等到当前批次结束后再生效。恢复会话时，系统会隔离未完成的工作。
+- **只执行你批准的操作。** 每次授权只能使用一次，且仅适用于当前轮次和已批准的参数。受管文件工具会检查工作区路径，并在写入修改前比对原文件。
+- **隔离重载前后的插件。** 内核拒绝循环依赖，跟踪资源清理进度。如果清理超时，相关资源会继续隔离。
 
 <a id="run"></a>
 
-## 运行
+## 快速开始
 
-### 通过 `npm` 运行
-
-安装 `Node.js`，然后运行：
+安装 Node.js，从 [Releases](https://github.com/vharness/veriDSH/releases) 下载适合你平台的压缩包并解压。进入解压后的 `veriDSH` 目录，检查内核并启动 Web 界面。
 
 ```sh
-npx @deepseek-ai/dsh web
+./bin/vdsh --vh-status
+./bin/vdsh web
 ```
 
-该命令默认会在 `http://127.0.0.1:3080` 启动 Web UI，本机启动时还会用默认浏览器打开页面。通过 SSH 启动时只打印宿主机 URL，因为本地转发地址由 SSH 客户端或编辑器持有。传入 `--no-open` 可仅运行服务器而不打开浏览器。详见 [Web UI 指南](docs/user/guide/index.zh.md)。
+第一条命令会输出 `veriDSH verified SHA-256` 和内核构建信息，无需 API 密钥。`vdsh` 可以与原版 `dsh` 共存。
+
+### 运行第一个任务
+
+1. 如果浏览器没有自动打开，请访问终端输出的登录链接。请勿分享该链接。
+2. 在**设置 → 模型**中填写 [DeepSeek API 密钥](https://platform.deepseek.com/)，或[配置其他模型服务商](docs/user/guide/providers.zh.md)。
+3. 点击**选择工作区**，选中你信任的项目。在授予工具权限前，请阅读[安全说明](SAFETY.zh.md)。
+4. 新建会话，试着问「这个应用从哪个文件启动？请解释启动流程，不要修改任何文件。」
+
+如果只想在终端执行一次任务，请设置环境变量 `DEEPSEEK_API_KEY`，然后在项目目录中运行 `/path/to/veriDSH/bin/vdsh headless "Summarize this project"`。
 
 <a id="run-from-source"></a>
 
-### 从源码运行
+## 从源码构建
 
-如需从仓库源码运行：
+请安装 Node.js、pnpm 和[原生构建工具](docs/development.zh.md)。
 
 ```sh
-git clone https://github.com/deepseek-ai/deepseek-harness.git
-cd deepseek-harness
-pnpm install
-pnpm run build
-pnpm dsh web
+git clone --branch veriDSH https://github.com/vharness/veriDSH.git
+cd veriDSH
+pnpm install --frozen-lockfile
+pnpm build
+pnpm vdsh --vh-status
+pnpm vdsh web
 ```
 
-`pnpm run build` 会准备仓库产物。`pnpm dsh web` 会直接使用这些已构建产物，不会重新构建。
+如果构建瞬间结束或缺少 `verified-profile-tree.ts`，请运行 `pnpm exec node -v`，对照[开发指南](docs/development.zh.md)检查 Node.js 版本。内存有限时可使用 `pnpm run build --serial`。
 
-## 社区与支持
+## 验证范围
 
-- 通过 [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions) 提交反馈或 bug 报告。
-- 为你的插件仓库添加 [`dsh-plugin`](https://github.com/topics/dsh-plugin) 话题，便于被发现。
-- 欢迎加入 DeepSeek Harness 企微群！扫描下方二维码填写入群问卷，小助手会定期发送入群邀请。
+Verus 验证 Rust 微内核的控制逻辑。证明依赖宿主、原生插件和操作系统正确执行内核的决策。
 
-<table>
-  <thead>
-    <tr>
-      <th align="center">入群问卷</th>
-      <th align="center">微信公众号</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><a href="https://trtgsjkv6r.feishu.cn/share/base/form/shrcnIt5twSVdLGD52KJBckGCgg"><img src="https://cdn.deepseek.com/harness/readme/community-wecom-survey.png" alt="DeepSeek Harness 入群问卷二维码" width="180" height="180"></a></td>
-      <td align="center"><img src="https://cdn.deepseek.com/harness/readme/community-wechat-official-account.png" alt="DeepSeek Harness 团队微信公众号二维码" width="180" height="180"></td>
-    </tr>
-  </tbody>
-</table>
+`vdsh --vh-verify` 会核对内嵌内核的 SHA-256 摘要。
 
-## 参与贡献
-
-参见 [CONTRIBUTING.md](CONTRIBUTING.zh.md)。
-
-## 开发
-
-请先阅读[开发指南](docs/development.zh.md)与[架构文档](docs/architecture.zh.md)。
-
-`pnpm run dev:web` 会在一个终端里完成构建、启动，并在源码修改时重建 client bundle；`make help` 列出 Web 与 Desktop 对应的 Make target。完整表格见开发指南的「应用命令」一节。
-
-面向 agent：请遵循 [AGENTS.md](AGENTS.md)。
+[架构](https://github.com/vharness/veriDSH/blob/veriDSH/docs/sedsh/ARCHITECTURE.md) · [安全策略差异](https://github.com/vharness/veriDSH/blob/veriDSH/docs/SECURITY_DIFFERENCES.md) · [维护指南](https://github.com/vharness/veriDSH/blob/veriDSH/docs/UPSTREAM_SYNC.md)
 
 ## 引用
 
+如果你在研究中使用了 veriDSH，请引用 [vHarness 论文](https://arxiv.org/abs/2612.20556)。
+
 ```bibtex
-@misc{deepseek-harness2026,
-  title={DeepSeek Harness: Everything is a Plugin},
-  author={DeepSeek-AI},
-  year={2026},
-  publisher={GitHub},
-  howpublished={\url{https://github.com/deepseek-ai/deepseek-harness}},
+@article{vharness,
+      title={vHarness: Formally Verifying AI Agent Harnesses via a Microkernel Architecture},
+      author={Hengbin Zhang and Dong Du and Erhu Feng and Ming Fu and Yubin Xia and Haibo Chen},
+      year={2026},
+      eprint={2612.20556},
+      archivePrefix={arXiv},
+      primaryClass={cs.OS},
+      url={https://arxiv.org/abs/2612.20556},
 }
 ```
 
-## 许可证
+## 许可证与致谢
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
-第三方依赖及其许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+veriDSH 基于 DeepSeek AI 和社区贡献者开发的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 构建。原项目的使用说明见[上游文档](https://deepseek-harness.github.io/deepseek-harness/)。
