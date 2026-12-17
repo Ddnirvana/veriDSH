@@ -43,6 +43,8 @@ pnpm vdsh web
 
 The build creates `apps/cli/lib/vdsh.js`. Use `pnpm vdsh` in this checkout or `bin/vdsh` in the portable archive. You can keep stock `dsh` installed alongside it.
 
+> **Build finished instantly or missing `verified-profile-tree.ts`?** Check `pnpm exec node -v`. On Node.js 23, the build script can exit successfully without running any stages. Switch to Node.js 24.22.3 and rerun `pnpm install --frozen-lockfile && pnpm build`. Look for the `run-gates` summary before starting the CLI.
+
 For a single terminal task, use `pnpm vdsh headless "summarize this workspace"`. If you have installed a custom `tui` profile, launch it with `pnpm vdsh tui`. RC.2 ships the Web UI and headless mode.
 
 Check the kernel before starting a session.
