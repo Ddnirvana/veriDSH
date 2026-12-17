@@ -1,0 +1,113 @@
+.frame { display: contents; }
+
+/* Both onboarding and sign-in can cover the first home. */
+:is([inert], body:has([aria-modal="true"])) .intro { display: none; }
+:is([inert], body:has([aria-modal="true"])) .anchor:has(.intro) > span:first-child { animation: none; }
+.axis {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.anchor {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+}
+
+.intro {
+  --rise: calc(-40px - var(--armour-size) / 2);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  animation: duration 1.8s linear;
+}
+
+@keyframes duration { from { opacity: 1; } to { opacity: 1; } }
+
+.plates {
+  position: absolute;
+  width: var(--armour-size);
+  aspect-ratio: 44 / 45;
+  translate: var(--armour-x) var(--rise);
+  background-size: 0 0;
+  background-repeat: no-repeat;
+  animation: suit 1.2s ease-in-out both;
+}
+
+/* Four columns of equal-size transparent cells, each in the same pose. */
+.plates > span {
+  position: absolute;
+  inset: 0;
+  background-image: inherit;
+  background-size: 400% 200%;
+  background-repeat: no-repeat;
+  animation: assemble 280ms var(--start, 0ms) cubic-bezier(.18,.75,.32,1) both;
+}
+
+.far   { background-position: 0 0; --start: 262ms; --from: translate(-46%, -40%) rotate(23deg); }
+.wing  { background-position: 33.3333% 0; --start: 292ms; --from: translate(49%, -41%) rotate(-26deg); }
+.body  { background-position: 66.6667% 0; }
+.chest { background-position: 100% 0; --start: 358ms; --from: translate(10%, 53%) rotate(-9deg); }
+.sword { background-position: 0 100%; --start: 431ms; --from: translate(-52%, 23%) rotate(-23deg); }
+.arm   { background-position: 33.3333% 100%; --start: 486ms; --from: translate(55%, 15%) rotate(22deg); }
+.helmet { background-position: 66.6667% 100%; --start: 509ms; --from: translate(11%, -63%) rotate(-17deg); }
+.suit { background-position: 100% 100%; }
+
+.plates > .body { animation: enter 800ms ease-out both; }
+.plates > .suit { animation: lock 86ms 704ms ease-in both; }
+
+@keyframes assemble {
+  from { opacity: 0; transform: var(--from); }
+  48% { opacity: 1; }
+  to { transform: none; }
+}
+
+@keyframes enter {
+  0% { opacity: 0; transform: translateY(18%) scale(.78) rotate(6deg); }
+  35% { opacity: 1; transform: none; }
+  96% { opacity: 1; transform: scale(.83); }
+  100% { opacity: 0; transform: scale(.83); }
+}
+
+@keyframes lock { from { opacity: 0; } to { opacity: 1; } }
+
+@keyframes suit {
+  0%, 62% { transform: scale(.96); }
+  71% { transform: scale(1.05); }
+  88% { transform: none; clip-path: circle(86% at 37% 24%); }
+  100% { transform: scale(.61); clip-path: circle(0 at 37% 24%); }
+}
+
+.flight {
+  display: flex;
+  animation: land 1.8s ease-in-out both;
+}
+
+@keyframes land {
+  0%, 65% {
+    transform: translate(var(--armour-x), var(--rise)) scale(1.8);
+    clip-path: circle(0 at 39% 21%);
+  }
+  73%, 79% {
+    transform: translate(var(--armour-x), var(--rise)) scale(2.55);
+    clip-path: circle(88% at 39% 21%);
+  }
+  92% { opacity: 1; }
+  100% { transform: none; opacity: 0; clip-path: circle(88% at 39% 21%); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .anchor:has(.intro) > span:first-child { animation: reveal 1.8s ease-in-out; }
+}
+@keyframes reveal {
+  0%, 92% { opacity: 0; }
+  100% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intro { display: none; }
+}

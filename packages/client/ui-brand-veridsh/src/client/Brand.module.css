@@ -1,0 +1,104 @@
+.whale {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 0;
+}
+
+.art {
+  display: block;
+  overflow: visible;
+}
+
+.blue,
+.visor,
+.gem {
+  opacity: 0;
+  transition: opacity 230ms ease;
+}
+
+.visor {
+  transition-delay: 45ms;
+}
+
+.gem {
+  transition-delay: 90ms;
+}
+
+.whale[data-variant='intro'] :is(.blue, .visor, .gem) {
+  opacity: 1;
+  transition: none;
+}
+
+@media (hover: hover) {
+  .whale:hover .gem {
+    opacity: 1;
+    transition: opacity 120ms;
+  }
+
+  .whale:hover .visor {
+    opacity: 1;
+    transition: opacity 180ms 90ms;
+  }
+
+  .whale[data-variant='hero']:hover .blue {
+    opacity: 1;
+    transition: opacity 220ms 160ms;
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .whale[data-variant='hero']:hover .art {
+    animation: swim 1.65s 220ms ease-in-out infinite;
+  }
+
+  .whale[data-variant='hero']:hover .body {
+    animation: wag 1.65s ease-in-out infinite;
+  }
+}
+
+@keyframes swim {
+  38% { transform: translateY(-1px) rotate(-4deg); }
+  73% { transform: rotate(2deg); }
+}
+
+@keyframes wag {
+  25% { d: var(--vdsh-tail-down); }
+  75% { d: var(--vdsh-tail-up); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .whale[data-variant] :is(.blue, .visor, .gem) {
+    transition: none;
+  }
+}
+
+.copy {
+  display: inline-flex;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.name {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.version {
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-primary-inverted);
+  font-family: var(--ds-font-family-code);
+  font-size: 9px;
+  line-height: 11px;
+  font-weight: 400;
+}
