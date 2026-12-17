@@ -244,6 +244,8 @@ export interface ResolvedProfileRuntime {
 
 /** Options for {@link runProfile}. */
 export interface RunProfileOptions {
+  /** Launcher name for profile help, independent of storage and configuration keys. */
+  commandName?: 'vdsh' | undefined
   /** This run's frozen environment snapshot, provided before any entry mounts. */
   environment: LaunchEnvironmentSnapshot
   /** The profile name to boot. */
@@ -344,6 +346,7 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
       // The command line and bounded exit request are launcher facts available
       // to every app plugin that injects the argument snapshot.
       provideCmdline(hostCtx, {
+        commandName: options.commandName,
         args: options.args,
         exit: code => void shutdown.shutdown(code),
         ready: appReady.service,

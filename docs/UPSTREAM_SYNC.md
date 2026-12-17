@@ -12,8 +12,8 @@ The [runtime inventory](../vendor/vharness-dist/runtime.json) pins the compiled 
 pnpm install --frozen-lockfile
 pnpm vh:verify
 pnpm build
-node apps/cli/lib/bin.js --vh-verify
-node apps/cli/lib/bin.js --vh-status
+pnpm vdsh --vh-verify
+pnpm vdsh --vh-status
 pnpm vh:smoke
 ```
 

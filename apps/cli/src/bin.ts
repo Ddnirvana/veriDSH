@@ -14,7 +14,7 @@ import { reportStartupFailure } from './startup-diagnostics.ts'
 import type { RunProfileOptions } from './profile-boot.ts'
 
 /** Installation-owned dependencies supplied by a packaged CLI launcher. */
-export type RunCliOptions = Pick<RunProfileOptions, 'packageManager'> & {
+export type RunCliOptions = Pick<RunProfileOptions, 'packageManager' | 'commandName'> & {
   /** Permit plugin commands for Desktop's existing profile; reserved for its installed carrier. */
   manageDesktopProfile?: boolean
 }
@@ -28,7 +28,7 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
   if (checkKernel(process.argv[2])) return
   const version = getDshRuntimeVersion()
   const { manageDesktopProfile, ...profileOptions } = options
-  const invocation = parseDshArgs(process.argv.slice(2), version, manageDesktopProfile)
+  const invocation = parseDshArgs(process.argv.slice(2), version, manageDesktopProfile, profileOptions.commandName)
 
   switch (invocation.mode) {
     case 'exit':

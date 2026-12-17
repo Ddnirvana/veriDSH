@@ -37,7 +37,7 @@ For a local edit or a connected host edit, the host writes a private file in the
 
 ```sh
 pnpm vh:prepare
-node apps/cli/lib/bin.js --vh-verify
+pnpm vdsh --vh-verify
 pnpm vh:smoke
 ```
 

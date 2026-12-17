@@ -12,7 +12,7 @@
   },
   "type": "module",
   "bin": {
-    "dsh": "lib/bin.js"
+    "vdsh": "lib/vdsh.js"
   },
   "files": [
     "lib/*.js",

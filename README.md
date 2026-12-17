@@ -38,14 +38,18 @@ This fork tracks [DeepSeek Harness RC.2](https://github.com/deepseek-ai/deepseek
 git clone --branch veriDSH https://github.com/vharness/veriDSH.git
 cd veriDSH
 pnpm install --frozen-lockfile && pnpm build
-pnpm dsh tui
+pnpm vdsh web
 ```
 
-For the browser, use `pnpm dsh web`. To check the kernel before starting a session, run either command from the checkout.
+The build creates `apps/cli/lib/vdsh.js`. Use `pnpm vdsh` in this checkout or `bin/vdsh` in the portable archive. You can keep stock `dsh` installed alongside it.
+
+For a single terminal task, use `pnpm vdsh headless "summarize this workspace"`. If you have installed a custom `tui` profile, launch it with `pnpm vdsh tui`. RC.2 ships the Web UI and headless mode.
+
+Check the kernel before starting a session.
 
 ```sh
-node apps/cli/lib/bin.js --vh-status
-node apps/cli/lib/bin.js --vh-verify
+pnpm vdsh --vh-status
+pnpm vdsh --vh-verify
 ```
 
 [Architecture](docs/sedsh/ARCHITECTURE.md) · [Security differences](docs/SECURITY_DIFFERENCES.md) · [Maintainer guide](docs/UPSTREAM_SYNC.md) · [Mascot gallery](docs/assets/brand/GALLERY.md)

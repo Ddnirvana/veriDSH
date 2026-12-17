@@ -31,12 +31,13 @@ try {
     copyFileSync(join('vendor/vharness-dist', file), join(dest, 'licenses', 'vharness', file))
   }
   mkdirSync(join(dest, 'bin'), { recursive: true })
-  writeFileSync(join(dest, 'bin/veridsh'), '#!/bin/sh\nexec node "$(dirname "$0")/../node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"\n', { mode: 0o755 })
-  copyFileSync(join(dest, 'bin/veridsh'), join(dest, 'bin/dsh'))
-  copyFileSync(join(dest, 'bin/veridsh'), join(dest, 'bin/sedsh'))
+  const launcher = '#!/bin/sh\nexec node "$(dirname "$0")/../node_modules/@deepseek-ai/dsh/lib/vdsh.js" "$@"\n'
+  writeFileSync(join(dest, 'bin/vdsh'), launcher, { mode: 0o755 })
+  copyFileSync(join(dest, 'bin/vdsh'), join(dest, 'bin/veridsh'))
+  copyFileSync(join(dest, 'bin/vdsh'), join(dest, 'bin/sedsh'))
   prepareDistribution(dest)
-  run(join(dest, 'bin/dsh'), '--vh-verify')
-  run(join(dest, 'bin/veridsh'), '--vh-status')
+  run(join(dest, 'bin/vdsh'), '--vh-verify')
+  run(join(dest, 'bin/vdsh'), '--vh-status')
   run('tar', '-czf', file, '-C', stage, 'veriDSH')
   const sha = createHash('sha256')
   for await (const chunk of createReadStream(file)) sha.update(chunk)

@@ -25,6 +25,8 @@ import type { Context } from '@deepseek-ai/cordis'
  * `['--resume', 'abc']`.
  */
 export interface CmdlineArgs {
+  /** Alternate executable name for profile help. */
+  readonly commandName?: 'vdsh' | undefined
   /**
    * Read the inner arguments.
    * @returns the arguments in argv order; empty when the invocation carried none.
@@ -65,6 +67,8 @@ declare module '@deepseek-ai/cordis' {
 
 /** The launcher facts an app needs. */
 export interface CmdlineHost {
+  /** Name of the installed launcher when it differs from upstream. */
+  commandName?: 'vdsh' | undefined
   /** The invocation's inner arguments, in argv order. */
   args: readonly string[]
   /** Bounded process-exit request. */
@@ -83,7 +87,7 @@ export interface CmdlineHost {
  */
 export function provideCmdline(ctx: Context, host: CmdlineHost): void {
   const snapshot: readonly string[] = Object.freeze([...host.args])
-  ctx.provide('cmdlineArgs', { get: () => snapshot })
+  ctx.provide('cmdlineArgs', { get: () => snapshot, commandName: host.commandName })
   ctx.provide('appExit', host.exit)
   if (host.ready !== undefined) ctx.provide('appReady', host.ready)
 }
@@ -173,7 +177,7 @@ export function parseCmdline(ctx: Context, program: Command): void {
   if (!hasAction(program)) {
     throw new Error(`${program.name()}: no command in the program declares an action; parseCmdline runs the invoked command's action on a successful parse, and app code there publishes its service`)
   }
-  configureExitAndOutput(program)
+  configureExitAndOutput(program, args.commandName)
   try {
     program.parse(args.get(), { from: 'user' })
   } catch (error) {
@@ -209,15 +213,17 @@ function hasAction(command: Command): boolean {
  * already-registered subcommand's rejection write to the process streams and
  * call `process.exit` directly, bypassing `ctx.appExit`.
  * @param command - the root of the command tree to configure.
+ * @param name - Launcher spelling for Commander help and examples.
  */
-function configureExitAndOutput(command: Command): void {
+function configureExitAndOutput(command: Command, name: CmdlineArgs['commandName']): void {
+  // Format Commander help only. Profile arguments, tool output and session data stay untouched.
   command
     .exitOverride()
     .configureOutput({
-      writeOut: text => void internals.stdout.write(text),
+      writeOut: text => void internals.stdout.write(name ? text.replace(/\bdsh --profile /g, 'vdsh --profile ') : text),
       writeErr: text => void internals.stderr.write(text),
     })
-  for (const child of command.commands) configureExitAndOutput(child)
+  for (const child of command.commands) configureExitAndOutput(child, name)
 }
 
 /**
