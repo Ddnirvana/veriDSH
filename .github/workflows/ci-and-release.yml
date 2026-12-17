@@ -4,6 +4,10 @@ on:
     branches: [veriDSH]
   workflow_dispatch:
     inputs:
+      apple_silicon:
+        description: Build and test on macOS arm64 instead of Intel
+        default: false
+        type: boolean
       upstream_suite:
         description: Run the unmodified upstream assertions including documented policy differences
         required: false
@@ -19,7 +23,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os:
+          - ubuntu-24.04
+          # Hosted arm64 queues can expire before checkout. Keep both native targets selectable.
+          - ${{ inputs.apple_silicon && 'macos-15' || 'macos-15-intel' }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
