@@ -1,10 +1,11 @@
+import { applyVerifiedEdit } from '@deepseek-ai/cordis'
 /**
  * Model-facing `str_replace_editor` over the Harness filesystem seam.
  * @module @deepseek-ai/dsh-tool-str-replace-editor
  */
 
 import { isAbsolute } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context, resolveDshWorkspace, resolveMutationTarget, resolveReadTarget } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { FsInfo, FsTarget, FsWriteIntent } from '@deepseek-ai/dsh-fs'
@@ -90,13 +91,23 @@ class MutationPolicy {
 async function resolveTarget(
   ctx: Context,
   path: string,
-  signal: AbortSignal,
+  exec: ToolRunContext,
+  write: boolean,
 ): Promise<FsTarget> {
   if (path.trim().length === 0) throw new ToolArgsError(['path must be a non-empty string'])
   if (!isAbsolute(path)) {
     throw new ToolArgsError([`The path ${path} is not an absolute path, it should start with \`/\`. Maybe you meant /${path}?`])
   }
-  return ctx.fs.resolve(path, { signal })
+  const runtime = ctx[Context.root].fiber._disposables.runtime
+  // An absolute editor target can belong to the active Session directory.
+  // Only the mounted working-directory provider can supply this root.
+  const directory = ctx.get('workingDirectory')
+  const options = directory && exec.agent
+    ? await resolveDshWorkspace(runtime, exec.agent, exec.signal, (agent, signal) => directory.ensure(agent, signal))
+    : { signal: exec.signal }
+  return write
+    ? resolveMutationTarget(runtime, ctx.fs, path, options, 'edit', exec.callId)
+    : resolveReadTarget(runtime, ctx.fs, path, options)
 }
 
 async function statExisting(
@@ -222,7 +233,7 @@ async function viewPath(
   maxOutputChars: number,
   exec: ToolRunContext,
 ): Promise<string> {
-  const target = await resolveTarget(ctx, path, exec.signal)
+  const target = await resolveTarget(ctx, path, exec, false)
   const info = await statExisting(ctx, target, 'view', exec)
   if (info.type === 'directory') {
     if (viewRange !== undefined) {
@@ -247,7 +258,7 @@ async function createFile(
 ): Promise<string> {
   const content = requiredForCommand(fileText, 'file_text', 'create')
   const sandboxPolicy = policy.resolve(exec)
-  const target = await resolveTarget(ctx, path, exec.signal)
+  const target = await resolveTarget(ctx, path, exec, true)
   const alreadyExists = (cause?: FsError) => new FsError(
     `File already exists at: ${target.displayPath}. Cannot overwrite files using command \`create\`.`,
     'FS_ALREADY_EXISTS',
@@ -290,7 +301,7 @@ async function replaceInFile(
     throw new ToolArgsError(['Parameter `new_str` must be omitted or contain a string for command: str_replace'])
   }
   const sandboxPolicy = policy.resolve(exec)
-  const target = await resolveTarget(ctx, path, exec.signal)
+  const target = await resolveTarget(ctx, path, exec, true)
   const intent = await ctx.waterfall('fs/edit-intent', target, exec, () => undefined)
   const oldValue = requiredForCommand(oldStr, 'old_str', 'str_replace', false)
   const newValue = newStr ?? ''
@@ -299,26 +310,26 @@ async function replaceInFile(
     throw new FsError(`cannot edit "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
   }
   const before = await ctx.fs.readText(target, exec.signal)
-  const offsets = matchOffsets(before, oldValue)
-  const offset = offsets[0]
-  if (offset === undefined) {
+  const edit = applyVerifiedEdit(ctx[Context.root].fiber._disposables.runtime, before, [{ search:oldValue,replacement:newValue }])
+  if (!edit.ok && edit.reason === 'missing') {
     throw new FsError(
       `No replacement was performed, old_str \`${oldValue}\` did not appear verbatim in ${target.displayPath}.`,
       'FS_EDIT_NOT_FOUND',
     )
   }
-  if (offsets.length > 1) {
-    const lines = lineNumbersAt(before, offsets)
+  if (!edit.ok && edit.reason === 'ambiguous') {
+    const lines = lineNumbersAt(before, matchOffsets(before,oldValue))
     throw new FsError(
       `No replacement was performed. Multiple occurrences of old_str \`${oldValue}\` in lines [${lines.join(', ')}]. Please ensure it is unique`,
       'FS_AMBIGUOUS_EDIT',
     )
   }
+  if (!edit.ok) throw new Error('Invalid UTF-8 edit: '+edit.reason)
   let outcome
   try {
     outcome = await ctx.fs.writeText(
       target,
-      before.slice(0, offset) + newValue + before.slice(offset + oldValue.length),
+      edit.text,
       intent === undefined
         ? { kind: 'replaceIfVersion', version: info.version }
         : { kind: 'replaceIfVersion', version: intent.version },
@@ -343,7 +354,7 @@ async function insertInFile(
   if (insertLine === undefined) throw new ToolArgsError(['Parameter `insert_line` is required for command: insert'])
   const value = requiredForCommand(newStr, 'new_str', 'insert')
   const sandboxPolicy = policy.resolve(exec)
-  const target = await resolveTarget(ctx, path, exec.signal)
+  const target = await resolveTarget(ctx, path, exec, true)
   const intent = await ctx.waterfall('fs/edit-intent', target, exec, () => undefined)
   const info = await statExisting(ctx, target, 'insert', exec)
   if (info.type !== 'file') {

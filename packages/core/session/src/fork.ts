@@ -1,3 +1,4 @@
+import { dshForkCount } from '@deepseek-ai/cordis'
 /**
  * Fork seed construction over an exact source-event prefix.
  * @module @deepseek-ai/dsh-session/fork
@@ -19,7 +20,9 @@ import type { SessionEvent, SessionSeq as SessionSeqType } from './types.ts'
  *   closers outside the inherited prefix counted by `inheritedEventCount`.
  */
 export function buildForkSeed(events: readonly SessionEvent[], boundary: SessionSeqType): SessionEvent[] {
-  const prefix = events.slice(0, boundary + 1)
+  const count = dshForkCount(events.length, boundary, events[boundary]?.seq)
+  if (count === undefined) throw new Error('Invalid fork prefix')
+  const prefix = events.slice(0, count)
   prefix.push({
     type: 'session/end-seed', seq: SessionSeq(boundary + 1),
     // oxlint-disable-next-line typescript/no-non-null-assertion -- the caller validated this exact source event.

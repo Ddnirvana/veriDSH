@@ -184,6 +184,8 @@ Options accepted by `ctx.on()` and `ctx.once()`.
 ```ts cordis-catalog
 /** Options accepted by `ctx.on()` and `ctx.once()`. */
 interface EventOptions {
+  /** Park pre-step admission until this projection listener finishes activation. */
+  waitForActivation?: boolean
   /** Add the listener before existing listeners for the same event. */
   prepend?: boolean
   /** Receive the event regardless of context filter checks. */

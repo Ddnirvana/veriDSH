@@ -1,3 +1,4 @@
+import { dshJournalFault } from '@deepseek-ai/cordis'
 /**
  * On-disk format helpers for the JSONL session-persistence backend: path
  * sanitization (a {@link SessionId} is an unvalidated branded string, so it
@@ -485,7 +486,7 @@ export class SessionLogScanner {
       decoded = JSON.parse(line.toString('utf8')) as unknown
     } catch {
       const issue = new Error(`corrupt session log: unparsable committed event at line ${this.eventLine}`)
-      if (this.recovery === 'strict') throw issue
+      if (dshJournalFault(false, this.recovery === 'strict') === 1) throw issue
       this.issue ??= issue
       return
     }
@@ -495,13 +496,18 @@ export class SessionLogScanner {
     try {
       assertV4RowAdmission(decoded, KNOWN_SESSION_EVENT_TYPES)
     } catch (error: unknown) {
-      if (error instanceof SessionFormatUnsupportedMigrationError) throw new SessionFormatUnsupportedError(error.message)
+      const unsupported = error instanceof SessionFormatUnsupportedMigrationError
+      if (dshJournalFault(unsupported, this.recovery === 'strict') === 2 && unsupported) {
+        throw new SessionFormatUnsupportedError(error.message)
+      }
       throw error
     }
 
     if (this.issue !== undefined) {
-      if (typeof decoded === 'object' && decoded !== null
-        && (decoded as { type?: unknown }).type === 'turn/end') throw this.issue
+      const closing = typeof decoded === 'object' && decoded !== null
+        && (decoded as { type?: unknown }).type === 'turn/end'
+      // A complete turn closure makes the preceding malformed row durable.
+      if (dshJournalFault(false, false, closing) === 1) throw this.issue
       return
     }
     try {
@@ -513,7 +519,7 @@ export class SessionLogScanner {
       const issue = new Error(`corrupt session log: invalid committed event at line ${this.eventLine}: ${detail}`, {
         cause: error,
       })
-      if (this.recovery === 'strict') throw issue
+      if (dshJournalFault(false, this.recovery === 'strict') === 1) throw issue
       this.issue = issue
       if (typeof decoded === 'object' && decoded !== null
         && (decoded as { type?: unknown }).type === 'turn/end') throw issue

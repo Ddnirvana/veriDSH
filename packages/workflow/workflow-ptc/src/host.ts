@@ -1,3 +1,4 @@
+import { DshLifetime, DshPtcExecution } from '@deepseek-ai/cordis'
 /** Workflow child ownership and progress over the shared sandboxed PTC executor. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -128,6 +129,8 @@ function workflowResult(value: unknown): WorkflowResult {
 export class PtcWorkflowRun implements WorkflowRun {
   readonly result: Promise<WorkflowResult>
   private readonly controller = new AbortController()
+  private readonly verifiedExecution = new DshPtcExecution(this.controller.signal)
+  private readonly childCalls = new DshLifetime()
   private readonly children = new Map<number, ChildRecord>()
   private readonly pending = new Set<Promise<unknown>>()
   private readonly liveAgents = new Map<number, WorkflowAgentInfo>()
@@ -166,6 +169,7 @@ export class PtcWorkflowRun implements WorkflowRun {
   cancel(reason = 'workflow cancelled'): void {
     if (this.terminal || this.cancelReason !== undefined) return
     this.cancelReason = reason
+    this.childCalls.drainAtNativeBoundary()
     this.controller.abort(reason)
     for (const record of this.children.values()) void this.disposeChild(record)
   }
@@ -184,7 +188,10 @@ export class PtcWorkflowRun implements WorkflowRun {
     this.controller.signal.throwIfAborted()
   }
 
-  private track<T>(task: Promise<T>): Promise<T> {
+  private track<T>(job: () => Promise<T>): Promise<T> {
+    this.requireActive()
+    // Reserve before native startup can suspend or reenter cancellation.
+    const task = this.childCalls.track(job)
     this.pending.add(task)
     void task.then(() => { this.pending.delete(task) }, () => { this.pending.delete(task) })
     return task
@@ -193,8 +200,8 @@ export class PtcWorkflowRun implements WorkflowRun {
   private bindings(): Record<string, PtcBindingFunction> {
     return {
       begin: () => { this.requireActive(); return Promise.resolve(json(this.init)) },
-      startChild: value => this.track(this.startChild(childRequest(value))),
-      childResult: value => this.track(this.childResult(this.child(value))),
+      startChild: value => this.track(() => this.startChild(childRequest(value))),
+      childResult: value => this.track(() => this.childResult(this.child(value))),
       disposeChild: async (value) => { await this.disposeChild(this.child(value)); return null },
       progress: (value) => {
         for (const event of progressBatch(value)) this.onProgress(event)
@@ -215,12 +222,14 @@ export class PtcWorkflowRun implements WorkflowRun {
   private async startChild(request: ChildStartRequest): Promise<PtcJsonValue> {
     this.requireActive()
     const callId = ++this.started
+    const cwd = await this.cwd
+    this.verifiedExecution.requireLive()
     const run = await this.subagents.startActivation({
       provider: this.provider,
       label: `${this.meta.name} child ${callId}`,
       delivery: 'caller',
       signal: this.controller.signal,
-      cwd: await this.cwd,
+      cwd,
       prompt: [{ type: 'text', text: request.prompt }],
       parent: this.parent,
       ...request.schema === undefined ? {} : { outputSchema: request.schema },
@@ -234,9 +243,11 @@ export class PtcWorkflowRun implements WorkflowRun {
     const record: ChildRecord = { callId, run }
     this.children.set(callId, record)
     // A provider can publish after the signal fired while startup was pending.
-    if (this.controller.signal.aborted) {
+    try { this.verifiedExecution.requireLive() }
+    catch (error: unknown) {
       await this.disposeChild(record)
-      throw new Error('workflow child started after cancellation')
+      if (this.controller.signal.aborted) throw new Error('workflow child started after cancellation', { cause: error })
+      throw error
     }
     return { callId, childId: run.childId }
   }
@@ -249,6 +260,7 @@ export class PtcWorkflowRun implements WorkflowRun {
     signal.addEventListener('abort', onAbort, { once: true })
     try {
       const result = await Promise.race([record.run.result, aborted.promise])
+      this.verifiedExecution.requireLive()
       return json({
         output: result.output,
         stopReason: result.stopReason,
@@ -300,7 +312,8 @@ export class PtcWorkflowRun implements WorkflowRun {
       if (this.runtime.sandboxMode === undefined && this.policy.mode !== 'danger-full-access') {
         throw new Error(`workflow runtime cannot enforce the ${this.policy.mode} file policy`)
       }
-      const outcome = await this.runtime.run(this.runtime.resolve({
+      this.verifiedExecution.requireLive()
+      const request = this.runtime.resolve({
         program: {
           'function-body': PROGRAM,
           repl: `await (async () => {\n${PROGRAM}\n})()`,
@@ -312,7 +325,9 @@ export class PtcWorkflowRun implements WorkflowRun {
         ...this.runtime.sandboxMode === undefined ? {} : { sandboxPolicy: this.policy },
         timeoutMs: null,
         signal: this.controller.signal,
-      }))
+      })
+      this.verifiedExecution.requireLive()
+      const outcome = await this.runtime.run(request)
       this.terminal = true
       if (this.cancelReason !== undefined) result = this.cancelled()
       else if (outcome.error !== undefined) result = { value: null, stopReason: 'error', error: `workflow execution failed (${outcome.error.kind}): ${outcome.error.message}`, agentsStarted: this.started }
@@ -325,11 +340,13 @@ export class PtcWorkflowRun implements WorkflowRun {
     } finally {
       this.terminal = true
       this.signal?.removeEventListener('abort', this.externalAbort)
+      const seal = this.childCalls.drainAtNativeBoundary()
       this.controller.abort('workflow settled')
       // Disposing published children releases binding waits; pending starts may publish more.
       for (const record of this.children.values()) void this.disposeChild(record)
       while (this.pending.size > 0) await Promise.allSettled([...this.pending])
       await Promise.all([...this.children.values()].map(record => this.disposeChild(record)))
+      seal()
       this.children.clear()
       for (const info of this.liveAgents.values()) this.endAgent({ ...info, outcome: 'cancelled' })
     }

@@ -1,3 +1,6 @@
+import { dshFiberPublication, dshLoaderFiber, dshSaveFiberConfig } from "./verified/surface.ts"
+import { FiberEffects } from "./verified/cordis.ts"
+import { stagedFactory } from "./verified/profile-scope.ts"
 import { defineProperty, isNullable } from '@deepseek-ai/cosmokit'
 import type { Awaitable, Dict } from '@deepseek-ai/cosmokit'
 import { Context } from './context.ts'
@@ -141,7 +144,7 @@ interface EffectRunner<T> {
 // effects must still be able to join a cleanup that another caller started.
 const effectInertia = new WeakMap<Disposable, () => void | Promise<void>>()
 
-function runDisposable(dispose: Disposable) {
+export function runDisposable(dispose: Disposable) {
   const result = dispose()
   return effectInertia.get(dispose)?.() ?? result
 }
@@ -230,7 +233,7 @@ export class Fiber {
   public inertia: Promise<void> | undefined
 
   public readonly _hooks: Dict<DisposableList<Function>> = Object.create(null)
-  public readonly _disposables = new DisposableList<Disposable>()
+  public readonly _disposables: FiberEffects<Disposable>
 
   // Same as `this.ctx`, but with a more specific type.
   protected context: Context
@@ -260,6 +263,7 @@ export class Fiber {
     public runtime: Plugin.Runtime | null,
     getOuterStack: () => string[],
   ) {
+    this._disposables = new FiberEffects(runtime ? parent.fiber._disposables : undefined)
     this.config = config
     const collect = (dispose: Disposable) => {
       this._disposables.push(dispose)
@@ -474,8 +478,8 @@ export class Fiber {
       execute,
       epoch: true,
       collect: (dispose) => {
+        this._disposables.adopt(dispose, wrapper)
         disposables.push(dispose)
-        this._disposables.delete(dispose)
         if (dispose[symbols.effect]) {
           meta.children.push(dispose[symbols.effect])
         }
@@ -534,6 +538,7 @@ export class Fiber {
       // captured this wrapper but has not invoked it yet. The failed effect is
       // never returned publicly, so let that internal caller await rollback.
       if (!runner.epoch) return setupFailed ? inFlight : undefined
+      this._disposables.claim(wrapper)
       runner.epoch = false
       return finalizeDisposal(() => {
         if (executing) return disposeAfter(waitForSetup())
@@ -610,6 +615,7 @@ export class Fiber {
     const oldState = this.state
     this.state = callback() ?? this._getState()
     if (oldState === this.state) return
+    if (this.state === FiberState.ACTIVE) this._disposables.active()
     // FIXME internal/fiber-info
     this.context.emit('internal/status', this, oldState)
 
@@ -672,6 +678,15 @@ export class Fiber {
     return this.ctx.fiber.config
   }
 
+  /** Publish the validated config of an Include whose staged tree is already active.
+   * @param config Raw Include configuration.
+   * @param effective Validated configuration for the published tree.
+   */
+  adoptProfileConfig(config: unknown, effective: unknown): void {
+    this.rawConfig = config
+    this.ctx.fiber._effectiveConfig = effective
+  }
+
   /** Retain raw input without changing the running config or triggering an update. */
   set rawConfig(config: unknown) {
     this.ctx.fiber.config = config
@@ -700,8 +715,16 @@ export class Fiber {
     return fiber.context.waterfall('internal/config', fiber, () => config)
   }
 
+  // Enable only a row that finished draining. Never resurrect a running owner.
+  private _disabledAfterDrain = false
+
   private async _reload() {
+    if (this._disabledAfterDrain) {
+      this._disposables.enable()
+      this._disabledAfterDrain = false
+    }
     this.committed = { ...this._store }
+    this._disposables.start(Object.values(this.committed).filter(impl => impl.ctx.fiber !== this).map(impl => impl.ctx.fiber._disposables))
     for (const impl of Object.values(this.committed)) {
       if (impl.ctx.fiber === this) continue
       impl.dependents.add(this)
@@ -710,7 +733,8 @@ export class Fiber {
     try {
       await Promise.resolve()
       if (this._runner.epoch === oldEpoch) {
-        await this._execute(this._runner)
+        this._disposables.reserveResources()
+        await stagedFactory(this.ctx,()=>this._execute(this._runner))
       }
     } catch (reason) {
       // impl guarantees that the error is non-null (?)
@@ -732,6 +756,7 @@ export class Fiber {
   }
 
   private async _unload() {
+    this._disposables.withdraw()
     // Dependents are notified when this fiber leaves ACTIVE, but may still
     // access its services during their own teardown, so the effects of this
     // fiber are only disposed after every dependent has unloaded.
@@ -739,7 +764,7 @@ export class Fiber {
       await new Promise<void>((resolve) => this._release = resolve)
     }
     this._release = undefined
-    await Promise.all(this._disposables.clear().map(async (dispose) => {
+    await this._disposables.drain(async (dispose) => {
       try {
         await composeError(async (info) => {
           await Promise.resolve()
@@ -747,9 +772,12 @@ export class Fiber {
           await runDisposable(dispose)
         }, this._runner.getOuterStack)
       } catch (reason) {
+        this._disposables.cleanupFailed()
         this.ctx.logger.error(reason)
       }
-    }))
+    })
+    this._disposables.disable()
+    this._disabledAfterDrain = true
     // release the providers waiting for this fiber to unload
     for (const impl of Object.values(this.committed ?? {})) {
       if (!impl.dependents.delete(this) || impl.dependents.size) continue
@@ -788,7 +816,7 @@ export class Fiber {
    * @throws {CordisError} `INACTIVE_EFFECT` when the fiber is already disposed.
    */
   async restart() {
-    const fiber = this.ctx.fiber
+    const fiber = dshLoaderFiber(this, this.ctx.fiber, 'lifecycle')
     fiber.assertActive()
     fiber._revision++
     fiber._refresh()
@@ -803,11 +831,11 @@ export class Fiber {
    * @throws {ValidationError} when an active fiber's candidate is invalid.
    */
   update(config: any, noSave = false): Awaitable<void> {
-    const fiber = this.ctx.fiber
+    const fiber = dshLoaderFiber(this, this.ctx.fiber, 'lifecycle')
     fiber.assertActive()
     const loaded = fiber._runner.epoch !== INACTIVE
     const resolved = loaded ? fiber.resolveConfig(config) : undefined
-    if (!noSave) fiber.context.emit('internal/commit', fiber, config)
+    if (dshSaveFiberConfig(noSave)) fiber.context.emit('internal/commit', fiber, config)
     fiber.config = config
     fiber._error = undefined
     const configRevision = ++fiber._configRevision
@@ -819,8 +847,8 @@ export class Fiber {
       return fiber.restart()
     }
     const publish = () => {
-      if (!restarted && fiber.uid !== null && fiber._configRevision === configRevision
-        && fiber._runner.epoch === epoch && fiber.committed === committed) {
+      if (dshFiberPublication(!restarted, fiber.uid !== null, fiber._configRevision === configRevision,
+        fiber._runner.epoch === epoch, fiber.committed === committed)) {
         fiber._effectiveConfig = resolved
       }
     }

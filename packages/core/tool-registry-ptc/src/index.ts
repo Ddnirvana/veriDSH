@@ -1,3 +1,4 @@
+import { bindDshProgram } from '@deepseek-ai/cordis'
 /** PTC registries: one program entry whose programs call the registry's bindings. @module */
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
@@ -31,6 +32,8 @@ export interface PtcToolRegistryOptions {
   /** The entry's `host`; omitted declares none, so the entry runs only on this host. */
   readonly host?: ToolHostMode
   /** Program call limits; omitted fields use {@link PtcToolRegistry.Config} defaults. */
+  /** Retire in-flight nested calls before an enclosing provider releases its native channel. */
+  readonly lifetime?: AbortSignal
   readonly config?: Partial<Config>
 }
 
@@ -64,7 +67,7 @@ export class PtcToolRegistry implements ToolRegistry {
     const config = Config(options.config ?? {})
     const name = options.name
     this.bindingEntries = new ToolEntries(`PTC registry "${name}"`)
-    this.calls = new PtcCalls(ctx)
+    this.calls = new PtcCalls(ctx, options.lifetime)
     this.pipeline = new ToolExecutionPipeline(ctx, {
       get: (called, scope, toolStep) => this.binding(called, scope, toolStep),
     })
@@ -78,6 +81,8 @@ export class PtcToolRegistry implements ToolRegistry {
       visible: agent => ctx.tools.getAll(agent).some((root: ProgramTool) =>
         root === this.entry || root[offersBinding]?.(this.entry, agent) === true),
     })
+    // Program identity follows the registry's lifetime, independent of name.
+    ctx.effect(() => bindDshProgram(this, this.entry), 'ptc.program')
     this.entry[offersBinding] = (definition, agent) => this.bindingEntries.get(definition.name, agent) === definition
   }
 

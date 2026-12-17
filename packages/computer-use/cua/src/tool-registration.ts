@@ -118,6 +118,13 @@ var cua = connectCua(() => tools.cua);
     const scopes = new Map<Agent, { scope: Scope; current?: { source: ToolDefinition | PtcToolRegistry; remove: () => void } }>()
     let program: PtcToolRegistry | undefined
     let programs: Fiber | undefined
+    // Fence nested calls at provider withdrawal. The private registry drains
+    // later, after sibling native effects may have already started cleanup.
+    const lifetime = new AbortController()
+    const provider = ctx.fiber
+    base.on('internal/plugin', (fiber) => {
+      if (fiber === provider && fiber.uid === null) lifetime.abort()
+    }, { global: true })
     let closing = false
     // The preset registry is optional; while none is mounted no Agent runs the configured preset.
     const modeOf = (agent: Agent): 'raw' | 'program' =>
@@ -164,7 +171,7 @@ var cua = connectCua(() => tools.cua);
               apply(consumer: Context) {
                 const registry = new PtcToolRegistry(consumer, {
                   name: 'cua_run_code', description: programDescription, runtime: consumer.ptcRuntime,
-                  config: config.standaloneRunCode.executor,
+                  lifetime: lifetime.signal, config: config.standaloneRunCode.executor,
                 })
                 consumer.effect(() => registry.register(tool), 'cua.program-binding')
                 // Hosts without a model (MCP frontends) end an Agent's environment with the runtime's owner release.

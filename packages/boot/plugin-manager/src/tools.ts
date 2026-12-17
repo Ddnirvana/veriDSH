@@ -1,3 +1,4 @@
+import { dshPolicyTarget } from '@deepseek-ai/cordis'
 /** Agent-facing current-profile management using the same service as Web controls. */
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { Context } from '@deepseek-ai/cordis'
@@ -103,7 +104,7 @@ export function apply(ctx: Context): void {
       render: (_args, value) => [{ type: 'text', text: value }],
     },
     async execute(args, exec) {
-      const policy = ctx.sandboxPolicy.resolve(exec.agent === undefined ? {} : { session: exec.agent.session })
+      const policy = ctx.sandboxPolicy.resolve(dshPolicyTarget(() => exec.agent))
       await approveEscalation({
         requestedMode: 'danger-full-access', effectiveMode: policy.mode, subject: 'plugin management operation',
         justification: `plugin_manager ${JSON.stringify(args)}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox.`,

@@ -1,3 +1,6 @@
+import { dshPhysicalHeader, dshDecodedHeader } from '@deepseek-ai/cordis'
+import { DurableEffects, JournalFile } from './verified-journal.ts'
+import { bindDurableSession, DshDirectorySyncs, DshInitialWriterOrder, type Activity } from '@deepseek-ai/cordis'
 /**
  * JSONL durable session-persistence backend. It stores a header and contiguous
  * events in immutable generation files under one directory per session and serves the handle-based
@@ -14,7 +17,7 @@ import {
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { open, mkdir, readdir, realpath, link, lstat, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -379,6 +382,50 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
 
+  private readonly parentPublications = new Map<string, Promise<void>>()
+  private readonly publishedLogParents = new Map<string, string>()
+  private readonly parentSyncs = new DshDirectorySyncs()
+  private readonly initialWriterOrder = new DshInitialWriterOrder()
+
+  private prepareControlSite(handle: JsonlSessionHandle, claim: Activity, dir: string): JsonlSessionHandle {
+    bindDurableSession(claim,(runtime,caps)=>new DurableEffects(new JournalFile(join(dir,'.verified-controls'),runtime,caps,caps,
+      { groupInitialLimits:true,appendEpoch:true,reuseWriterSegment:true,colocateNewJournal:true })),
+    () => this.initialWriterOrder.prepare(() => handle.prepareControlStorage(async () => {
+      // The control journal can precede the first native log write. Publish
+      // every ancestor link before admitting an external model or tool call.
+      await this.publishLogParent(this.root)
+      await this.publishLogParent(dirname(dir))
+      await this.publishLogParent(dir)
+    })))
+    return handle
+  }
+
+  private publishLogParent(path: string): Promise<void> {
+    let pending = this.parentPublications.get(path)
+    if (!pending) {
+      // Concurrent child sessions can await the same durable ancestor link.
+      // Session leaves and log attachments keep their own publication barrier.
+      pending = (async () => {
+        const created = await mkdir(path, { recursive: true, mode: 0o700 })
+        const entry = await lstat(path, { bigint: true })
+        const parent = await stat(dirname(path), { bigint: true })
+        const identity = [entry.dev, entry.ino, entry.birthtimeNs, parent.dev, parent.ino, parent.mtimeNs].join(':')
+        // A changed parent namespace invalidates the receipt even if a
+        // directory was moved away and returned with the same inode.
+        const identified = entry.birthtimeNs > 0n && parent.birthtimeNs > 0n
+        if (created === undefined && identified && this.publishedLogParents.get(path) === identity) return
+        const parentPath = dirname(path)
+        await this.parentSyncs.sync(parentPath, () => this.syncDirPosix(parentPath))
+        if (identified) {
+          if (this.publishedLogParents.size >= 128) this.publishedLogParents.clear()
+          this.publishedLogParents.set(path, identity)
+        }
+      })().finally(() => { this.parentPublications.delete(path) })
+      this.parentPublications.set(path, pending)
+    }
+    return pending
+  }
+
   /**
    * @param ctx - context used for scoped diagnostics and filesystem reads.
    * @param config - JSONL root, physical encoding, and listing concurrency.
@@ -460,6 +507,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @returns the owned write handle.
    */
   async create(header: SessionHeader, options?: SessionPersistenceCreateOptions): Promise<SessionHandle> {
+    return this.tracker.admit(() => this.createClaimed(header, options))
+  }
+
+  private async createClaimed(header: SessionHeader, options?: SessionPersistenceCreateOptions): Promise<SessionHandle> {
     options?.signal?.throwIfAborted()
     const snapshot = materializeCreateHeader(header)
     const seed = options?.parentSource?.events
@@ -477,8 +528,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
     // another process to contend over, so the handle acquires the lock right
     // before its first log bytes publish (ensureLease); an unmaterialized
     // session leaves no filesystem footprint at all.
-    this.tracker.registerCreated(snapshot, inheritedEventCount)
-    const handle = this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }))
+    const claim = this.tracker.registerCreated(snapshot, inheritedEventCount)
+    let handle: JsonlSessionHandle
+    try {
+      handle = this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write',
+        { cursor: 0, materialized: false, inheritedEventCount }), claim)
+      this.prepareControlSite(handle, claim, sessionDir(this.root,snapshot.cwd,snapshot.id))
+    } catch (error) {
+      this.tracker.releaseClaim(snapshot.id, claim)
+      throw error
+    }
     if (seed === undefined) return handle
     try {
       if (seed.length === 0) await handle.flush(options)
@@ -499,6 +558,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @returns the open handle.
    */
   async open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle> {
+    return this.tracker.admit(() => this.openClaimed(id, access, options))
+  }
+
+  private async openClaimed(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle> {
     options?.signal?.throwIfAborted()
     await this.ensureRootEncoding()
     options?.signal?.throwIfAborted()
@@ -535,7 +598,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     // A pending entry always belongs to an ACTIVE creator handle (close erases
     // it), so the claim below rejects that case as already owned.
-    this.tracker.claimWrite(id)
+    const claim = this.tracker.claimWrite(id)
     let lease: SessionWriteLease | undefined
     try {
       const resolved = await this.findLog(id, options?.signal)
@@ -550,14 +613,15 @@ export class JsonlSessionPersistence extends SessionPersistence {
         stored = prepared
       }
       options?.signal?.throwIfAborted()
-      return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'write', {
+      const handle = this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'write', {
         cursor: stored.events.length,
         materialized: true,
         tornTruncateTo: stored.tornTruncateTo,
         recoveredTail: stored.recoveredTail,
         inheritedEventCount: stored.inheritedEventCount,
         primed: stored,
-      }, lease))
+      }, lease), claim)
+      return this.prepareControlSite(handle, claim, dirname(resolved.currentPath))
     } catch (error) {
       // Free the in-process claim no matter how the kernel-lock release
       // fares, and keep the original diagnostic: a release failure joins it
@@ -571,7 +635,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         /* v8 ignore next -- lock releases reject with Error */
         releaseFailure = raw instanceof Error ? raw : new Error(String(raw))
       }
-      this.tracker.releaseClaim(id)
+      this.tracker.releaseClaim(id, claim)
       if (releaseFailure !== undefined) {
         throw new AggregateError([failure, releaseFailure], `session "${id}": write open failed and its lock release failed`)
       }
@@ -1066,8 +1130,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @param handle - the closing handle.
    * @param materialized - whether the session reached durable storage.
    */
-  releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void {
-    this.tracker.release(handle, materialized)
+  releaseHandle(handle: JsonlSessionHandle, materialized: boolean, drained: boolean): void {
+    this.tracker.release(handle, materialized, drained)
   }
 
   /**
@@ -1109,7 +1173,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     const { frames, tornStart } = scanZstdFrames(buffer)
     signal?.throwIfAborted()
-    if (frames.length === 0) throw new Error('empty or header-less Zstandard session log')
+    if (!dshPhysicalHeader(frames.length)) throw new Error('empty or header-less Zstandard session log')
 
     const decoder = createZstdFrameDecoder()
     let yieldDeadline = performance.now() + ZSTD_DECODE_YIELD_INTERVAL_MS
@@ -1119,9 +1183,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const headerFrame = decodedFrames.next()
       signal?.throwIfAborted()
       /* v8 ignore next -- a non-empty structural frame list makes the decoder yield its first frame or throw. */
-      if (headerFrame.done) throw new Error('empty or header-less Zstandard session log')
-      assertZstdHeaderFrame(headerFrame.value)
-      const scanner = new SessionLogScanner(headerFrame.value)
+      const decodedHeader = dshDecodedHeader(frames.length, headerFrame)
+      assertZstdHeaderFrame(decodedHeader)
+      const scanner = new SessionLogScanner(decodedHeader)
 
       let remainingFrames = frames.length - 1
       for (const plaintext of decodedFrames) {
@@ -1424,12 +1488,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
     id: SessionId,
     content: Buffer | string,
   ): Promise<void> {
-    await mkdir(this.root, { recursive: true, mode: 0o700 })
-    await this.syncDirPosix(dirname(this.root))
-    await mkdir(project, { recursive: true, mode: 0o700 })
-    await this.syncDirPosix(this.root)
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    await this.syncDirPosix(project)
+    await this.publishLogParent(this.root)
+    await this.publishLogParent(project)
+    await this.publishLogParent(dir)
     await this.rejectExistingLog(finalPath, id)
     const tmp = await this.writeSyncedTempFile(finalPath, content)
     // Publish via link()+unlink(), NOT rename(): link fails with EEXIST if the

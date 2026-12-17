@@ -1,3 +1,4 @@
+import { dshEffectiveDelegationDepth, dshValidDelegationCap } from '@deepseek-ai/cordis'
 /**
  * Delegation-depth accounting: the recursion budget a parent passes to its
  * children. Kept apart from the service so composition helpers can read it
@@ -27,13 +28,10 @@ declare module '@deepseek-ai/dsh-agent' {
  * @throws {SubagentError} `INVALID_DEPTH` if the runtime `AgentOptions.subagentDepth` is not a non-negative safe integer.
  */
 export function delegationDepthOf(agent: Agent): number {
-  const runtime = agent.options.subagentDepth
-  if (runtime !== undefined && (!Number.isSafeInteger(runtime) || runtime < 0 || Object.is(runtime, -0))) {
-    throw new SubagentError('agent subagentDepth must be a non-negative safe integer', 'INVALID_DEPTH')
-  }
-  // The header value was validated at the session boundary (creation and
-  // persistence load both construct through the store).
-  return Math.max(agent.session.header.delegationDepth ?? 0, runtime ?? 0)
+  // A resumed child's stored depth remains authoritative across setup overrides.
+  const depth = dshEffectiveDelegationDepth(agent.session.header.delegationDepth, agent.options.subagentDepth)
+  if (depth === undefined) throw new SubagentError('agent subagentDepth must be a non-negative safe integer', 'INVALID_DEPTH')
+  return depth
 }
 
 /**
@@ -41,12 +39,7 @@ export function delegationDepthOf(agent: Agent): number {
  * @param maxDepth - the optional runtime value to validate.
  */
 export function assertSubagentMaxDepth(maxDepth: unknown): void {
-  if (maxDepth !== undefined && (
-    typeof maxDepth !== 'number'
-    || !Number.isSafeInteger(maxDepth)
-    || maxDepth < 0
-    || Object.is(maxDepth, -0)
-  )) {
+  if (!dshValidDelegationCap(maxDepth)) {
     throw new TypeError('subagent maxDepth must be a non-negative safe integer')
   }
 }

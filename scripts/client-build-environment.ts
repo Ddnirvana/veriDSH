@@ -52,7 +52,10 @@ export type ClientBuildEnvironment = Readonly<Record<string, string>>
  */
 export function repositoryCommitHash(root: string, environment: NodeJS.ProcessEnv = process.env): string {
   const explicit = environment[CLIENT_COMMIT_HASH_VARIABLE]
-  const value = explicit ?? execFileSync('git', ['rev-parse', 'HEAD'], {
+  // git archive expands the revision so source builds need no repository or parent checkout.
+  const archive = '$Format:%H$'
+  const revision = /^[0-9a-f]{40}$/u.test(archive) ? archive : undefined
+  const value = explicit ?? revision ?? execFileSync('git', ['rev-parse', 'HEAD'], {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],

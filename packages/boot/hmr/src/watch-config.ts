@@ -1,3 +1,4 @@
+import { DshWatchLifecycle } from '@deepseek-ai/cordis'
 /** Exact-path watching for live profile patch files outside Cordis module roots. */
 import { dirname, relative, resolve, sep } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
@@ -53,42 +54,45 @@ export async function watchConfig(
     },
   })
   paths.add(target.filename)
-  const state = { dirty: false }
+  const lifecycle = new DshWatchLifecycle()
+  let nativeClosed = false
   let running: Promise<void> | undefined
   const onChange = (path: string) => {
     const observed = resolve(path)
-    if (observed !== filename && observed !== target.filename) return
-    state.dirty = true
-    if (running) return
-    running = (async () => {
-      while (state.dirty) {
-        state.dirty = false
+    if (!lifecycle.observe(observed === filename || observed === target.filename)) return
+    const drain = (async () => {
+      while (lifecycle.claim()) {
         try {
           await refresh()
         } catch (reason) {
           const error = reason instanceof Error ? reason : new Error(String(reason), { cause: reason })
           ctx.logger.warn('config reload at %C failed', filename)
           ctx.logger.warn(error)
+        } finally {
+          lifecycle.settle()
         }
       }
-    })().finally(() => { running = undefined })
+    })().finally(() => {
+      if (running === drain) running = undefined
+      if (nativeClosed) lifecycle.seal()
+    })
+    running = drain
   }
   watcher.on('add', onChange)
   watcher.on('change', onChange)
   watcher.on('unlink', onChange)
   const ready = Promise.withResolvers<void>()
-  let pending = true
-  let disposed = false
-  watcher.once('ready', () => { pending = false; ready.resolve() })
+  watcher.once('ready', () => { if (lifecycle.ready()) ready.resolve() })
   const onError = (error: unknown): void => {
-    // A watcher error after disposal is not actionable: this registration's
-    // path is gone and no refresh will run.
-    if (disposed) return
-    if (pending) { pending = false; ready.reject(error) } else { ctx.logger.warn(error) }
+    const intent = lifecycle.error()
+    if (intent === 2) ready.reject(error)
+    else if (intent === 3) ctx.logger.warn(error)
   }
   watcher.on('error', onError)
   const dispose = async () => {
-    disposed = true
+    // An owning refresh can remove its own watch. It still settles its
+    // frame but must not wait on the promise that is executing it.
+    const join = lifecycle.close(inTransaction()) ? running : undefined
     // `close()` drops every listener but leaves a scheduled write-settle poll;
     // its straggler stats a file this teardown is deleting, which Windows
     // reports as EPERM, and an 'error' emission with no listener is rethrown
@@ -96,8 +100,10 @@ export async function watchConfig(
     const closing = watcher.close()
     watcher.on('error', onError)
     await closing
+    nativeClosed = true
     paths.delete(target.filename)
-    if (!inTransaction()) await running
+    await join
+    lifecycle.seal()
   }
   try {
     await ready.promise

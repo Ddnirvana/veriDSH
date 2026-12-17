@@ -223,6 +223,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Its preset id, if bound.',
       },
       {
+        signature: 'compositionRevision(ctx: Context): bigint | undefined',
+        description: 'The exact composition revision used to authorize inherited child setup.',
+        parameters: [{ name: 'ctx', description: 'Context selecting a preset binding.' }],
+        returns: 'Its revision, or undefined before the first publication.',
+      },
+      {
         signature: '@Remote(\'composed\') remoteComposedPreset(agent: Agent): Promise<string | null>',
         description: 'Read the preset a Session\'s live Agent is composed under, which its log may not record yet.',
         parameters: [{ name: 'agent', description: 'Target Agent.' }],
@@ -777,9 +783,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Detached layer values alongside their Loader entries. `inserted` marks a row that an `insert` item of the profile patch lists directly; `remove()` accepts only such a row.',
       },
       {
-        signature: 'async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, ): Promise<void>',
+        signature: 'async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, signal?: AbortSignal, ): Promise<void>',
         description: 'Validate, persist, and reconcile a plugin\'s next config; ordinary fields keep normal lifecycle rules.',
-        parameters: [{ name: 'entry', description: 'Current Loader entry, also used to detect replacement during the write.' }, { name: 'change', description: 'Derive a raw config from the current entry and its inherited layer.' }],
+        parameters: [{ name: 'entry', description: 'Current Loader entry, also used to detect replacement during the write.' }, { name: 'change', description: 'Derive a raw config from the current entry and its inherited layer.' }, { name: 'signal', description: 'Optional cancellation while waiting for the operation.' }],
         returns: 'Fulfillment after Loader reconciliation completes.',
       },
       {
@@ -2700,14 +2706,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Hot reload service with Cordis-compatible module configuration and events.',
     methods: [
       {
+        signature: 'assertPackageOperationOutsideHmr(): void',
+        description: 'Reject a package operation that would wait on its own HMR transaction.',
+        parameters: [],
+      },
+      {
         signature: 'public baseDir: string',
         description: 'Absolute base directory used to resolve module watch roots.',
         parameters: [],
       },
       {
-        signature: 'runExclusive<T>(operation: () => Promise<T>): Promise<T>',
+        signature: 'runExclusive<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T>',
         description: 'Serialize a caller-owned mutation with all automatic reload paths.',
-        parameters: [{ name: 'operation', description: 'Work that must not overlap module or configuration replacement.' }],
+        parameters: [{ name: 'operation', description: 'Work that must not overlap module or configuration replacement.' }, { name: 'signal', description: 'Optional cancellation while waiting for the operation.' }],
         returns: 'The operation result after its asynchronous work completes.',
       },
       {
@@ -3298,6 +3309,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Resolve and validate all metadata from the adapter that owns one exact route. The result is detached from adapter-owned objects; catalog membership remains advisory and does not control request routing.',
         parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'model', description: 'exact model id passed to the adapter.' }, { name: 'signal', description: 'optional cancellation for adapter-owned asynchronous lookup.' }],
         returns: 'exact model identity plus available context and reasoning metadata.',
+      },
+      {
+        signature: 'verifiedModelRegistration(provider: string): symbol | undefined',
+        description: 'Opaque identity of the adapter selected by a model metadata probe.',
+        parameters: [{ name: 'provider', description: 'Provider identifier.' }],
+        returns: 'The current registration identity, or undefined for a missing adapter.',
       },
       {
         signature: 'async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>',
@@ -4557,7 +4574,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the record\'s rows, or `undefined` when no record exists or its identity differs.',
       },
       {
-        signature: 'async write(session: Session): Promise<void>',
+        signature: 'write(session: Session): Promise<void>',
         description: 'Durably checkpoint one live session NOW (all mandatory points call this; tests and carriers may too). The state cut is read from `sessionData` at this boundary: one row per key with a `stateVersion`, released generations with a cell for this Session included, each `val` a detached structured clone of the live state (plain JSON by the unit contract). A key stopped by a failed transition keeps its row at the seq it stopped at: the accepted prefix is exact up to there, so the zero-I/O read serves it; a read open that seeds from it and meets the same failure drops the seeded cell and refolds the key from `init`. Then the session\'s record is replaced on the domain\'s write chain. NOT fail-soft — callers on the fail-soft paths contain it.',
         parameters: [{ name: 'session', description: 'the live session to checkpoint.' }],
         returns: 'resolution after durability and event emission.',
@@ -4932,9 +4949,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'ns', description: 'Profile entry id.' }, { name: 'section', description: 'Complete form values.' }, { name: 'expectedRevision', description: 'Revision returned by describe.' }],
       },
       {
-        signature: 'async mutate(ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void>',
+        signature: 'async mutate(ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number, signal?: AbortSignal): Promise<void>',
         description: 'Apply field edits without restating redacted secrets; unsetting an array index removes its element.',
-        parameters: [{ name: 'ns', description: 'Profile entry id.' }, { name: 'ops', description: 'Ordered form edits.' }, { name: 'expectedRevision', description: 'Revision returned by describe.' }],
+        parameters: [{ name: 'ns', description: 'Profile entry id.' }, { name: 'ops', description: 'Ordered form edits.' }, { name: 'expectedRevision', description: 'Revision returned by describe.' }, { name: 'signal', description: 'Optional cancellation while waiting for the operation.' }],
       },
     ],
   },
@@ -10343,7 +10360,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmRuntime',
-    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async resolveCallConfig(config: LlmCallCo /* …truncated — full shape in source */',
+    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    verifiedModelRegistration(provider: strin /* …truncated — full shape in source */',
   },
   {
     name: 'LocalAtInput',
@@ -13507,7 +13524,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolDefinition',
-    declaration: 'export interface ToolDefinition extends ToolSchema {\n    readonly output: ToolOutputDefinition;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    readonly guidance?: ToolGuidance;\n    readonly host?: ToolHostMode;\n    readonly origin?: ToolDefinition;\n    resolveHost?(args: unknown, exec: Readonly<ToolExecutionInput>): ToolHostTarget | undefined;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
+    declaration: 'export interface ToolDefinition extends ToolSchema {\n    readonly validationOwnership?: \'HarnessEnforced\' | \'RawHandlerOwned\';\n    readonly output: ToolOutputDefinition;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    readonly guidance?: ToolGuidance;\n    readonly host?: ToolHostMode;\n    readonly origin?: ToolDefinition;\n    resolveHost?(args: unknown, exec: Readonly<ToolExecutionInput>): ToolHostTarget | undefined;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
   },
   {
     name: 'ToolDispatchExecution',

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+<title>DSH</title>
+<path fill="#0B132B" fill-rule="evenodd" d="M4 16Q9 14 15 19Q18 12 24 11Q25 19 19 23Q19 33 26 32C33 32 33 17 46 17C57 17 62 27 61 34L55 34Q39 36 38 46Q15 47 13 24Q5 24 4 16ZM52 27a3 3 0 1 0 0 .01Z"/>
+<path fill="#0B132B" fill-rule="evenodd" d="M42 46Q45 37 60 37Q55 46 42 46ZM31 42Q28 54 16 54Q17 44 31 42Z"/>
+</svg>

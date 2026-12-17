@@ -18,14 +18,13 @@ import type { SessionEventMap, SessionId, SessionSeq } from '@deepseek-ai/dsh-se
 /** Folds one model attempt into one compact stream plus ordered transient frames. */
 export class AssistantStreamAttempt {
   private readonly accumulator = new AssistantStreamAccumulator()
-  private readonly assembler = new BlockAssembler()
+  private readonly assembler: BlockAssembler
   private index = 0
-  private terminal = false
   /** Attempt identity unique within this Agent lifecycle. */
   readonly attemptId: LlmAttemptId
 
-  /** Whether this started attempt has emitted its terminal frame. */
-  get ended(): boolean { return this.terminal }
+  /** Whether this attempt owns a live publication lane. */
+  get started(): boolean { return this.assembler.publicationOpen }
 
   /**
    * @param sessionId - identity embedded only in the Agent-lifecycle-local attempt id.
@@ -42,19 +41,27 @@ export class AssistantStreamAttempt {
     readonly turn: number,
     readonly step: number,
     private readonly emit: (frame: AssistantStreamFrame) => void,
+    owner?:object,
   ) {
+    this.assembler=new BlockAssembler(owner)
     this.attemptId = brandString<LlmAttemptId>(`${sessionId}:${attempt}`)
   }
 
   /** Publish the opening marker before the first delivered chunk. */
   start(): void {
-    this.emit({
-      type: 'start',
-      attemptId: this.attemptId,
-      revision: this.nextRevision(),
-      turn: this.turn,
-      step: this.step,
-    })
+    this.assembler.startPublication()
+    try {
+      this.emit({
+        type: 'start',
+        attemptId: this.attemptId,
+        revision: this.nextRevision(),
+        turn: this.turn,
+        step: this.step,
+      })
+    } catch (error: unknown) {
+      this.assembler.claimPublicationEnd()?.()
+      throw error
+    }
   }
 
   /** Snapshot one chunk once, then feed durable compaction, assembly, and live publication. */
@@ -80,14 +87,17 @@ export class AssistantStreamAttempt {
     eventType: 'assistant/message' | 'assistant/attempt',
     append: () => SessionSeq,
   ): void {
+    const release = this.assembler.claimPublicationEnd()
+    if (!release) return
     let seq: SessionSeq
     try {
       seq = append()
     } catch (error: unknown) {
-      this.abandon()
+      release()
+      this.emitAbandoned()
       throw error
     }
-    this.terminal = true
+    release()
     this.emit({
       type: 'end',
       attemptId: this.attemptId,
@@ -99,7 +109,13 @@ export class AssistantStreamAttempt {
 
   /** Publish abandonment when no durable attempt event can be committed. */
   abandon(): void {
-    this.terminal = true
+    const release = this.assembler.claimPublicationEnd()
+    if (!release) return
+    release()
+    this.emitAbandoned()
+  }
+
+  private emitAbandoned(): void {
     this.emit({
       type: 'end',
       attemptId: this.attemptId,
@@ -120,8 +136,10 @@ export class AssistantStreamAttempt {
   }
 
   /** Safe visible prefix when cancellation interrupts the attempt. */
+  seal(reason = this.finish.kind) {this.assembler.seal(reason)}
+
   interruptedBlocks(): ContentBlock[] {
-    return this.assembler.interruptedBlocks()
+    return this.assembler.claimInterruptedBlocks()
   }
 
   /** Latest adapter-reported usage in the stream. */

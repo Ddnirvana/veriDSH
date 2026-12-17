@@ -12,6 +12,7 @@ import type {} from '@deepseek-ai/dsh-fs'
 import { computeHunkDiffs, diffsFromMeta } from './diff.ts'
 import { remediateFsError } from './error.ts'
 import { mutationResult } from './mutation-result.ts'
+import { mutationTarget as resolveMutationTarget } from './session-cwd.ts'
 import type { CallFileSelection } from './exec-host.ts'
 import type { FsSandboxController } from './sandbox.ts'
 
@@ -121,7 +122,7 @@ export function applyEditTool(ctx: Context, sandbox: FsSandboxController, select
       // > backend default, plus the session cwd root) BEFORE anything executes.
       const policy = await sandbox.resolvePolicy('edit', args, exec)
       const files = await selection.files(exec)
-      const target = await files.fs.resolve(input.filePath, files.resolveOptions)
+      const target = await resolveMutationTarget(ctx, files, exec, input.filePath, 'edit')
       // Single-slot decision: the policy plugin returns { version: vObserved } or
       // throws FS_NOT_OBSERVED; the bare default is undefined (unconditional edit).
       // No stat — the bare default never manufactures a version basis. The intent

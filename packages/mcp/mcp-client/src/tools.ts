@@ -1,3 +1,5 @@
+import { mcpObjectExecutor } from '@deepseek-ai/dsh-tools'
+import { sealDshToolInventory } from '@deepseek-ai/cordis'
 /**
  * Tool bridge: discovers MCP tools, registers them on the harness ToolRuntime
  * under deterministic server-qualified public names, and handles re-sync when
@@ -204,7 +206,9 @@ export async function syncTools(
     ? { tools: [] }
     : await client.listTools(undefined, { cacheMode: 'refresh', signal: opts.signal })
   const outputValidators = new AjvJsonSchemaValidator()
-  for (const tool of response.tools) {
+  const accepted = sealDshToolInventory(response.tools, tool => publicToolName(opts.serverName, tool.name),
+    tool => new Error(`mcp-client(${opts.serverName}): server listed tool "${tool.name}" more than once — invalid tool list`))
+  for (const tool of accepted) {
     const publicName = publicToolName(opts.serverName, tool.name)
     if (definitions.has(publicName)) {
       throw new Error(
@@ -439,7 +443,7 @@ export function createMcpToolDefinition(
     description,
     parameters: inputSchema,
     output: createOutput(rawName, supportedOutputSchema(options.outputSchema)),
-    execute: createExecutor(ctx, options, projections),
+    execute: mcpObjectExecutor(createExecutor(ctx, options, projections)),
     projectContent(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>) {
       const projection = projections.get(exec)
       if (projection === undefined) return undefined

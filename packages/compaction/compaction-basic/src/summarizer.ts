@@ -1,3 +1,4 @@
+import { dshSummaryReady } from '@deepseek-ai/cordis'
 /**
  * Default one-shot summarization and durable checkpoint framing.
  *
@@ -139,12 +140,10 @@ export async function summarizeWithLlm(
   }
   for await (const chunk of ctx.llm.stream(options)) assembler.push(chunk)
   const error = finishError(assembler.finish)
-  if (error !== undefined) throw error
-
-  const rawOutput = assembler.blocks()
+  const rawOutput = error === undefined ? assembler.blocks() : []
   const summary = summaryText(rawOutput)
-  if (!summary.some(block => block.text.trim().length > 0)) {
-    throw new Error('summarization produced no text summary content')
+  if (!dshSummaryReady(assembler.finish.kind, summary)) {
+    throw error ?? new Error('summarization produced no text summary content')
   }
   return {
     summary,

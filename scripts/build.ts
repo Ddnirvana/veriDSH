@@ -20,7 +20,7 @@
  * build compiles every project again.
  */
 
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -275,6 +275,8 @@ async function main(): Promise<number> {
   }
   const { scope, profile, serial, stageDshDocs, crossCheck } = parseBuildArguments(process.argv.slice(2))
   const root = resolve(import.meta.dirname, '..')
+  // veriDSH verifies the pinned module before any host or client compiler reads it.
+  execFileSync(process.execPath, [resolve(root, 'scripts/sedsh/prepare.mjs')], { stdio: 'inherit' })
   const name = scope === 'complete' ? 'build' : scope === 'typecheck' ? 'typecheck' : `build:${scope}`
   // Resolved once, before any step starts; each compiler step starts the result.
   const { compiler, description } = buildCompiler(crossCheck)

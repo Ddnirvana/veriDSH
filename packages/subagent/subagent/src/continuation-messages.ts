@@ -1,3 +1,4 @@
+import { dshClosingNotice } from '@deepseek-ai/cordis'
 /**
  * Model-visible messages owned by continuable-subagent orchestration.
  *
@@ -149,15 +150,17 @@ export function createSettlementMessage(
   // Parent providers receive this notice as a user message and may reject
   // nontext assistant blocks. Keep this conversion local so SDK/UI consumers
   // retain the complete child output.
-  const closingText = terminal.output.flatMap(block =>
+  const alreadyRelayed = dshClosingNotice(omitClosingText, 0) === 2
+  const closingText = alreadyRelayed ? [] : terminal.output.flatMap(block =>
     block.type === 'text' && block.text.length > 0 ? [block] : [],
   )
+  const closing = alreadyRelayed ? 2 : dshClosingNotice(false, closingText.length)
   return createUserMessage({
     content: [
       { type: 'text' as const, text: summary },
-      ...omitClosingText
+      ...closing === 2
         ? [{ type: 'text' as const, text: 'It sent you a message just before finishing, so its closing message is omitted.' }]
-        : closingText.length === 0
+        : closing === 0
           ? [{ type: 'text' as const, text: 'It left no closing message.' }]
           : [{ type: 'text' as const, text: 'Its closing message:' }, ...closingText],
       ...terminal.structured !== undefined

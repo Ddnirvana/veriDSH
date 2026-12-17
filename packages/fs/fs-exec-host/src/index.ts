@@ -27,7 +27,8 @@ export type ExecHostFileOperations = Pick<FileSystem,
 const info = z.object({ version: z.string(), type: z.enum(['file', 'directory', 'symlink', 'other']), size: z.number(), mode: z.number() })
 const operation = z.enum(['create', 'update'])
 const results: { readonly [K in keyof FileOperationResults]: z.ZodType<FileOperationResults[K]> } = {
-  resolve: z.object({ display: z.string(), real: z.string() }),
+  resolve: z.object({ display: z.string(), real: z.string(),
+    roots: z.array(z.object({ display: z.string(), real: z.string() })).length(2).optional() }),
   stat: info.nullable(),
   list: z.array(z.object({ name: z.string(), display: z.string(), real: z.string(), info: info.nullable() })),
   lstat: info.nullable(),
@@ -42,7 +43,7 @@ const results: { readonly [K in keyof FileOperationResults]: z.ZodType<FileOpera
   bytes: z.instanceof(Uint8Array),
   write: z.object({ operation, version: z.string(), before: z.string().nullable() }),
   edit: z.object({ version: z.string(), before: z.string(), after: z.string() }),
-  load: z.object({ content: z.string(), crlf: z.boolean(), version: z.string() }),
+  load: z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/), content: z.string(), crlf: z.boolean(), version: z.string() }),
   store: z.object({ version: z.string() }),
   delete: z.object({ before: z.string().nullable() }),
   move: z.object({
@@ -139,8 +140,8 @@ export class ExecHostFiles {
    * daemon's working directory; `~` is not expanded. Reads carry no sandbox policy, because no mode restricts reading;
    * each run of a mutation carries the mutation's `sandboxPolicy`, which the exec host enforces against its own
    * paths. Each operation is one run, except that a patch or move loads its source,
-   * applies the hunks here, and stores under the loaded version; no lock spans two runs, so another writer in the
-   * exec host between a version check and publication is not detected. A result larger than half the connection's
+   * applies edits here, and stores under the loaded version and digest. The final check and rename are separate
+   * filesystem operations. A result larger than half the connection's
    * message limit fails `FS_TOO_LARGE`; `streamText` yields the whole text as one chunk.
    * @param handle - the exec host.
    * @returns operations whose targets belong to `handle`.
@@ -161,7 +162,7 @@ export class ExecHostFiles {
           throw runError(error, request, signal)
         }
       },
-      { keyOf: real => `${handle}\u0000${real}`, pathOf, cwd: undefined, basisMaxBytes: capacity, maxTextUnits: capacity },
+      { remote: true, keyOf: real => `${handle}\u0000${real}`, pathOf, cwd: undefined, basisMaxBytes: capacity, maxTextUnits: capacity },
     )
     const reads = operations(undefined)
     return {

@@ -1,3 +1,5 @@
+import { registerOwnership } from './mcp-arguments.ts'
+import { sealDshToolInventory } from '@deepseek-ai/cordis'
 /** Flat registrations and live inclusions shared by registry implementations. @module */
 import { AnonymousEntries, NamedEntries } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
@@ -38,6 +40,7 @@ export function mergeToolCandidate(existing: ToolCandidate | undefined, definiti
  * @throws Error when the definition uses the reserved `run_code` name.
  */
 export function assertToolDefinition(definition: ToolDefinition): void {
+  registerOwnership(definition)
   const name = definition.name
   const output = (definition as Partial<ToolDefinition>).output
   if (output === undefined || typeof output !== 'object'
@@ -148,7 +151,10 @@ export function listToolCandidates(candidates: ReadonlyMap<string, ToolCandidate
  * @throws ToolCompositionError when the listing offers several definitions under one name.
  */
 export function resolveToolList(definitions: readonly ToolDefinition[]): ToolDefinition[] {
-  return resolveToolCandidates(collectToolCandidates(definitions, [], undefined))
+  // Preserve the registry's collision diagnostics before sealing the step.
+  const entries = resolveToolCandidates(collectToolCandidates(definitions, [], undefined))
+  sealDshToolInventory(entries, entry => entry.name)
+  return entries
 }
 
 /**

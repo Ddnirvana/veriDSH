@@ -18,6 +18,7 @@ import { bootstrapArgs } from './launch.ts'
 import { STARTUP_ENVIRONMENT_NAMES } from './environment.ts'
 import { decodePtcJsonWire, type PtcImageWire } from './json-wire.ts'
 import { OutputLedger } from './output-ledger.ts'
+import { RetainedWorkerLane, dshPtcBindingCapacity, dshPtcFitsBytes, dshPtcStartsFrame } from '@deepseek-ai/cordis'
 import { drainOutput, terminateProcess } from './output-stream.ts'
 import { readProgramResult, PROGRAM_PROTOCOL_VERSION, type ProgramBootData, type ProgramMethods, type HostMethods } from './protocol.ts'
 
@@ -46,6 +47,7 @@ export class ProgramWorker {
   private channel?: BirpcReturn<ProgramMethods, HostMethods>
   private active: Evaluation | undefined
   /** Admission remains reserved until the result includes completed process cleanup. */
+  private readonly verifiedLane = new RetainedWorkerLane()
   private running = false
   private cleanupPending = false
   private ready = false
@@ -85,7 +87,10 @@ export class ProgramWorker {
   assertIdle(): void {
     if (this.running) throw new PtcRuntimeError('persistent PTC does not accept concurrent runs for one state owner', 'PTC_RUNTIME_CONFLICT')
     if (this.cleanupPending) throw new PtcRuntimeError('persistent PTC environment cleanup is incomplete; release the owner before running another program', 'PTC_RUNTIME_UNAVAILABLE')
+    this.verifiedLane.planReuse(this.running, true)
   }
+
+  canDetach(current: boolean) { return this.verifiedLane.canDetach(current) }
 
   /**
    * Evaluate a program, retaining this process only for an enabled state owner.
@@ -93,25 +98,27 @@ export class ProgramWorker {
    * @param bindings - Current host binding implementations.
    * @returns Output after any required process cleanup.
    */
-  async run(spec: PtcRunSpec, bindings: Map<string, PtcBindingNamespace>): Promise<PtcRunResult> {
+  async run(spec: PtcRunSpec, bindings: Map<string, PtcBindingNamespace>, canStart: () => boolean): Promise<PtcRunResult> {
+    if (!canStart() && !spec.signal?.aborted) throw new PtcRuntimeError('PTC runtime disposed', 'PTC_RUNTIME_UNAVAILABLE')
+    const terminal = this.verifiedLane.beginEvaluation()
     this.running = true
     const sandbox: PtcRunSandbox = { mode: this.policy.mode, denied: false }
     try {
-      const result = await this.evaluate(spec, bindings)
+      const result = await this.evaluate(spec, bindings, terminal)
       if (this.confined !== undefined) {
         sandbox.enforcement = this.confined.enforcement
         sandbox.denied ||= result.error?.kind !== 'sandbox-unavailable' && this.confined.denialSignatures.some(signature =>
           result.error?.message.toLowerCase().includes(signature.toLowerCase()))
       }
       return { ...result, sandbox }
-    } finally { this.running = false }
+    } finally { this.running = false; this.verifiedLane.finishEvaluation(terminal) }
   }
 
   private message(message: string): string {
     return this.retainsState ? `${message}; retained variables were cleared` : message
   }
 
-  private async evaluate(spec: PtcRunSpec, bindings: Map<string, PtcBindingNamespace>): Promise<PtcRunResult> {
+  private async evaluate(spec: PtcRunSpec, bindings: Map<string, PtcBindingNamespace>, terminal: bigint): Promise<PtcRunResult> {
     const ledger = new OutputLedger(this.config.maxOutputBytes)
     if (this.exitOutcome !== undefined) {
       const failure: PtcRunFailure = spec.signal?.aborted
@@ -164,7 +171,7 @@ export class ProgramWorker {
         if (!ledger.admit(entry, output)) evaluation.truncateOutput()
       },
       finish: (error, value, discard = false) => {
-        if (evaluation.settled) return
+        if (!this.verifiedLane.claimTerminal(terminal)) return
         evaluation.settled = true
         clearTimeout(timer)
         spec.signal?.removeEventListener('abort', onAbort)
@@ -243,18 +250,19 @@ export class ProgramWorker {
   private terminate(): Promise<boolean> {
     if (this.termination) return this.termination
     const notify = !this.closed && this.ready && this.pendingInitialization === undefined ? this.stateLost : undefined
+    this.verifiedLane.beginDrain()
     this.closed = true
     this.images.clear()
     this.cleanupPending = true
     this.controller.abort()
     this.channel?.$close()
-    this.termination = (async () => {
+    this.termination = this.verifiedLane.drain(async () => {
       await this.starting?.catch((_error: unknown) => {
         // Evaluation reports startup failure; cleanup still owns any process already created.
       })
       const handle = this.handle
       return handle === undefined || await terminateProcess(handle, this.config.graceMs)
-    })().then((drained) => {
+    }).then((drained) => {
       this.unregister?.()
       this.cleanupPending = false
       if (!drained) this.ctx.logger.warn('Node process exited but its output did not drain cleanly')
@@ -273,10 +281,12 @@ export class ProgramWorker {
   }
 
   private dispatch(evaluation: Evaluation): void {
+    const live = () => this.verifiedLane.acceptReply(this.active === evaluation && !evaluation.settled)
+    if (!live()) return
     const completion = this.channel?.run(evaluation.spec.cwd, evaluation.data).then(readProgramResult)
     evaluation.completion = completion
     void completion?.then(({ error, value, outputTruncated }) => {
-      if (evaluation.settled) return
+      if (!live()) return
       if (this.pendingInitialization !== undefined && error === undefined) {
         this.fail('protocol', 'environment initialization completed without Host acceptance')
         return
@@ -304,6 +314,7 @@ export class ProgramWorker {
   }
 
   private async start(cwd: string): Promise<void> {
+    this.verifiedLane.prepareStart()
     const executable = await this.ctx.subprocess.resolveExecutable(this.config.launch.executable, undefined, this.controller.signal)
     if (this.closed) return
     const packaged = this.config.launch.kind === 'embedded'
@@ -313,7 +324,7 @@ export class ProgramWorker {
     const policy = this.policy
     this.confined = policy.mode === 'danger-full-access' ? undefined : await this.ctx.sandbox.confine(argv, { ...policy, mode: policy.mode }, this.controller.signal)
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- Confinement may yield while disposal closes the process.
-    if (this.closed) return
+    if (!this.verifiedLane.permitSpawn(!this.closed)) return
     const env: NodeJS.ProcessEnv = Object.fromEntries(Object.keys(process.env)
       .filter(key => !STARTUP_ENVIRONMENT_NAMES.has(key.toUpperCase()) && key.toUpperCase() !== 'ELECTRON_RUN_AS_NODE')
       .map(key => [key, undefined]))
@@ -340,7 +351,7 @@ export class ProgramWorker {
           this.fail('protocol', 'bootstrap protocol mismatch; upgrade launch.bootstrapPath with the host')
           return
         }
-        if (this.ready || !this.active) { this.fail('protocol', 'duplicate program readiness'); return }
+        if (this.ready || !this.active || !this.verifiedLane.acceptReady(true)) { this.fail('protocol', 'duplicate program readiness'); return }
         this.ready = true
         this.dispatch(this.active)
       },
@@ -378,14 +389,17 @@ export class ProgramWorker {
         const args = decodePtcJsonWire(wire)
         if (args === undefined) return refuse('binding arguments must be lossless JSON')
         const bytes = Buffer.byteLength(JSON.stringify(wire))
-        if (evaluation.pending >= this.config.maxPendingCalls || evaluation.pendingBytes + bytes > this.config.maxMessageBytes) {
+        if (!dshPtcBindingCapacity(evaluation.pending, this.config.maxPendingCalls)
+          || !dshPtcFitsBytes(evaluation.pendingBytes, bytes, this.config.maxMessageBytes)) {
           return refuse('pending binding calls exceed configured limits')
         }
         evaluation.pending += 1
         evaluation.pendingBytes += bytes
         let value
         try {
+          const permit = this.verifiedLane.bindingPermit()
           value = await evaluation.invoke(fn, args, evaluation.controller.signal)
+          permit()
         } catch (error) {
           // oxlint-disable-next-line typescript/no-unnecessary-condition -- The evaluation may settle while the binding is pending.
           if (evaluation.settled) throw new Error('PTC evaluation ended before the binding completed')
@@ -407,8 +421,9 @@ export class ProgramWorker {
           if (!this.closed && this.exitOutcome === undefined) handle.terminate()
         })
       }
-    })
+    }, { fits: dshPtcFitsBytes, starts: dshPtcStartsFrame })
     void handle.done.then(async (outcome) => {
+      this.verifiedLane.observeExit()
       this.exitOutcome = outcome
       await Promise.all([drainOutput(handle.stdout, this.config.graceMs), drainOutput(handle.stderr, this.config.graceMs)])
       // The RPC result can already be queued when process exit arrives.

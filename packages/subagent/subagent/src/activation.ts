@@ -2,6 +2,7 @@
  * @module @deepseek-ai/dsh-subagent/activation
  */
 
+import { DshResidencyPool } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, ConsumedWorkFoldState } from '@deepseek-ai/dsh-agent'
 import { foldConsumedWorkForEvent } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent, SessionId, SessionLogOffset, TurnEndReason } from '@deepseek-ai/dsh-session'
@@ -14,11 +15,12 @@ import type { SubagentResult, SubagentRun, SubagentRunId } from './types.ts'
 
 /** Process-local capacity shared by every member of a subagent tree. */
 export class ActivationPool {
-  private readonly slots = new Set<symbol>()
+  private readonly slots = new DshResidencyPool()
+  private occupied = 0
 
   /** Slots reserved by starting, resident, or stopping children. */
   get size(): number {
-    return this.slots.size
+    return this.occupied
   }
 
   /**
@@ -27,16 +29,22 @@ export class ActivationPool {
    * @returns an idempotent slot release.
    */
   reserve(capacity: number): () => void {
-    if (this.slots.size >= capacity) {
+    const release = this.slots.reserve(capacity)
+    if (release === undefined) {
       throw new SubagentError(
         `subagent limit reached (active child limit: ${capacity}); wait for an existing child to finish `
         + 'or complete this work with the current agents',
         'ACTIVATION_LIMIT_REACHED',
       )
     }
-    const slot = Symbol()
-    this.slots.add(slot)
-    return () => { this.slots.delete(slot) }
+    this.occupied++
+    let held = true
+    return () => {
+      if (!held) return
+      release()
+      held = false
+      this.occupied--
+    }
   }
 }
 

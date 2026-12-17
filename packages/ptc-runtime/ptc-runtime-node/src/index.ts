@@ -1,3 +1,4 @@
+import { DshPtcAdmissions } from '@deepseek-ai/cordis'
 /** Node PTC provider with uniform admission and configurable evaluation and process ownership. */
 import { Context } from '@deepseek-ai/cordis'
 import { PtcRuntime, PtcRuntimeError } from '@deepseek-ai/dsh-ptc-runtime'
@@ -13,7 +14,7 @@ import type { Config, ResolvedConfig } from './config.ts'
 export type { Config } from './config.ts'
 export type { LaunchConfig } from './launch.ts'
 
-interface LiveRun { controller: AbortController; finished: Promise<void> }
+interface LiveRun { controller: AbortController; finished: Promise<void>; revoke: () => void }
 interface InitializerRegistration {
   program: string
   removing: boolean
@@ -34,6 +35,7 @@ export class NodePtcRuntime extends PtcRuntime {
   override get executionInstructions(): string { return this.execution.mode.executionInstructions }
   private readonly config: ResolvedConfig
   private readonly live = new Set<LiveRun>()
+  private readonly verifiedRuns = new DshPtcAdmissions()
   private disposed = false
   private admitted = false
   private initializer: InitializerRegistration | undefined
@@ -46,13 +48,17 @@ export class NodePtcRuntime extends PtcRuntime {
     this.execution = createExecution(ctx, this.config, this.processes, this.reportStateLoss)
     ctx.effect(() => async () => {
       this.disposed = true
-      await this.drain('runtime disposed')
+      const seal = this.verifiedRuns.drain()
+      try { await this.drain('runtime disposed') } finally { seal() }
     }, 'Node ptc-runtime cleanup')
   }
 
   private async drain(reason: string): Promise<void> {
     const active = [...this.live]
-    for (const run of active) run.controller.abort(reason)
+    for (const run of active) {
+      run.revoke()
+      run.controller.abort(reason)
+    }
     const results = await Promise.allSettled([this.execution.dispose(), ...active.map(run => run.finished)])
     const failed = results.find(result => result.status === 'rejected')
     if (failed?.status === 'rejected') throw failed.reason
@@ -125,22 +131,27 @@ export class NodePtcRuntime extends PtcRuntime {
     const initialization = this.initializer?.program
     const controller = new AbortController()
     const completion = Promise.withResolvers<void>()
-    const unregister = spec.sandboxPolicy === undefined ? undefined : this.processes.register(spec.sandboxPolicy, async () => {
-      controller.abort(new Error('sandbox mode changed'))
-      await completion.promise
-    })
-    const live = { controller, finished: completion.promise }
+    // Own the waiting call before registering for policy changes.
+    const admission = this.verifiedRuns.hold()
+    const live = { controller, finished: completion.promise, revoke: admission.cancel }
+    let unregister: (() => void) | undefined
     this.live.add(live)
     try {
+      unregister = spec.sandboxPolicy === undefined ? undefined : this.processes.register(spec.sandboxPolicy, async () => {
+        admission.cancel()
+        controller.abort(new Error('sandbox mode changed'))
+        await completion.promise
+      })
       await this.processes.wait(spec.sandboxPolicy?.sessionId)
       // Disposal can begin while a previous policy's process cleanup is pending.
       // oxlint-disable-next-line typescript/no-unnecessary-condition
       if (this.disposed) throw new PtcRuntimeError(`${this.retainsState ? 'persistent PTC' : 'ptc-runtime-node'}: run after disposal`, 'PTC_RUNTIME_UNAVAILABLE')
       const signal = spec.signal === undefined ? controller.signal : AbortSignal.any([spec.signal, controller.signal])
-      return await this.execution.run({ ...spec, signal }, initialization)
+      return await this.execution.run({ ...spec, signal }, initialization, admission.canStart)
     } finally {
       unregister?.()
       this.live.delete(live)
+      admission.release()
       completion.resolve()
     }
   }

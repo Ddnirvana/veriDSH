@@ -1,3 +1,4 @@
+import { DshSurface, dshReplaySpan, requireDshResultRewrite, requireDshSystemRewrite, dshSurfaceAdvance, dshReplacementReceipt, dshSameSurfaceMetadata } from '@deepseek-ai/cordis'
 /**
  * The surface fold: replays `surfaceOp` markers and message projections over a
  * session event log, as one complete pass ({@link foldSurface}) or
@@ -34,6 +35,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Mutable state shared by complete and incremental folds. */
 interface SurfaceFoldState {
+  history: DshSurface<SessionSeq>
   nodes: SessionSeq[]
   replaceGeneration: number
   contentGeneration: number
@@ -56,7 +58,8 @@ type SurfacePlan =
 
 /** Create an empty surface fold state. */
 function createFoldState(): SurfaceFoldState {
-  return { nodes: [], replaceGeneration: 0, contentGeneration: 0, projectedMessages: new Map(), projections: new Set() }
+  const history = new DshSurface<SessionSeq>()
+  return { history, nodes: history.nodes, replaceGeneration: 0, contentGeneration: 0, projectedMessages: new Map(), projections: new Set() }
 }
 
 /** Resolve tool additions against their immutable historical request header. */
@@ -116,18 +119,6 @@ function replacementRange(
  * (null/boolean/number/string, arrays, plain objects). Replaces
  * `node:util`'s isDeepStrictEqual to keep this module browser-safe.
  */
-function isDeepEqualJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    return a.every((item, i) => isDeepEqualJson(item, b[i]))
-  }
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  const aKeys = Object.keys(a)
-  const bRecord = b as Record<string, unknown>
-  if (aKeys.length !== Object.keys(b).length) return false
-  return aKeys.every(key => Object.hasOwn(b, key) && isDeepEqualJson((a as Record<string, unknown>)[key], bRecord[key]))
-}
 
 /** Restrict a tool-result replacement to one current result's content. */
 function assertToolResultRewrite(
@@ -136,6 +127,7 @@ function assertToolResultRewrite(
   read: (seq: number) => SessionEvent | undefined,
 ): void {
   if (event.type !== 'tool/result') return
+  requireDshResultRewrite(shadowedSeqs.length, read(shadowedSeqs[0] ?? -1)?.type)
   if (shadowedSeqs.length !== 1) {
     throw new Error('tool/result surface replacement must rewrite exactly one current node')
   }
@@ -154,7 +146,7 @@ function assertToolResultRewrite(
       ...event.data.message,
       content: null,
     }
-    if (!isDeepEqualJson(originalRest, replacementRest)) {
+    if (!dshSameSurfaceMetadata(originalRest, replacementRest)) {
       throw new Error('tool/result surface replacement may change only content')
     }
   }
@@ -175,10 +167,7 @@ function assertSystemHeadRewrite(
 ): void {
   if (startIdx !== 0) return
   const head = read(state.nodes[0] as number)
-  if (head?.type !== 'system/message') return
-  if (event.type !== 'system/message' || shadowedSeqs.length !== 1) {
-    throw new Error('surface replace: node 0 holds the system prompt and may be rewritten only by a system/message over exactly that node')
-  }
+  requireDshSystemRewrite(startIdx, shadowedSeqs.length, head?.type, event.type)
 }
 
 /** Validate one event at its replay boundary and prepare its atomic fold transition. */
@@ -238,20 +227,22 @@ function applySurfaceEvent(
   events: readonly SessionEvent[],
   baseSeq: SessionLogOffset,
   projections: readonly SessionMessageProjection[],
+  collectReplacements = false,
 ): SurfaceFoldReplacement | undefined {
   const plan = planSurfaceEvent(state, event, expectedSeq, events, baseSeq, projections)
-  return applySurfacePlan(state, plan)
+  return applySurfacePlan(state, plan, collectReplacements)
 }
 
 /** Commit one previously validated surface transition. */
 function applySurfacePlan(
   state: SurfaceFoldState,
   plan: SurfacePlan | undefined,
+  collectReplacements = false,
 ): SurfaceFoldReplacement | undefined {
   if (plan?.kind === 'append') {
-    state.nodes.push(plan.seq)
+    state.history.append(plan.seq)
   } else if (plan?.kind === 'replace') {
-    state.nodes.splice(plan.startIdx, plan.endIdx - plan.startIdx + 1, plan.seq)
+    state.history.replace(plan.startIdx,plan.endIdx,plan.seq)
     state.replaceGeneration += 1
     state.contentGeneration += 1
   } else if (plan?.kind === 'project') {
@@ -259,7 +250,7 @@ function applySurfacePlan(
     state.projections.add(plan.projection)
     state.contentGeneration += 1
   }
-  if (plan?.kind !== 'replace') return
+  if (plan?.kind !== 'replace' || !dshReplacementReceipt(collectReplacements, true)) return
   return {
     seq: plan.seq,
     start: plan.start,
@@ -286,6 +277,7 @@ export function foldSurface(events: readonly SessionEvent[], projections: readon
       events,
       SessionLogOffset(0),
       projections,
+      true,
     )
     if (replacement !== undefined) replacements.push(replacement)
   }
@@ -298,6 +290,7 @@ export class SurfaceManager implements SessionSurface {
   private _state = createFoldState()
   /** Last processed absolute seq. */
   private _lastProcessedSeq: SessionSeqCursor
+  private _foldedLength = 0
   /** Candidate already validated by `validateNext`, pending exact log admission. */
   private _pendingPlan: { event: SessionEvent; expectedSeq: SessionSeq; plan: SurfacePlan | undefined } | undefined
 
@@ -320,7 +313,7 @@ export class SurfaceManager implements SessionSurface {
    */
   validateNext(event: SessionEvent): void {
     this._assertProjections()
-    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    this._processDelta()
     const expectedSeq = SessionSeq(this.baseSeq + this.log.length)
     this._pendingPlan = {
       event,
@@ -349,9 +342,14 @@ export class SurfaceManager implements SessionSurface {
         this._pendingPlan = undefined
       }
     }
+    // Speculative replacements need their own descriptor table. A failed
+    // candidate must leave both live nodes and their Wasm cursor unchanged.
+    const history = new DshSurface<SessionSeq>()
+    for (const seq of this._state.nodes) history.append(seq)
     const state: SurfaceFoldState = {
       ...this._state,
-      nodes: [...this._state.nodes],
+      history,
+      nodes: history.nodes,
       projectedMessages: new Map(this._state.projectedMessages),
       projections: new Set(this._state.projections),
     }
@@ -372,14 +370,14 @@ export class SurfaceManager implements SessionSurface {
   /** Monotonic count of folded positional replacements. */
   get replaceGeneration(): number {
     this._assertProjections()
-    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    this._processDelta()
     return this._state.replaceGeneration
   }
 
   /** Monotonic count of committed changes to existing model-visible content. */
   get contentGeneration(): number {
     this._assertProjections()
-    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    this._processDelta()
     return this._state.contentGeneration
   }
 
@@ -390,14 +388,14 @@ export class SurfaceManager implements SessionSurface {
    */
   deriveEventMessage(event: SessionEvent): Message | null {
     this._assertProjections()
-    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    this._processDelta()
     return deriveEventMessage(event, this._state.projectedMessages)
   }
 
   /** Surface event sequences in model-visible order. */
   get nodes(): readonly SessionSeq[] {
     this._assertProjections()
-    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    this._processDelta()
     return this._state.nodes
   }
 
@@ -413,27 +411,35 @@ export class SurfaceManager implements SessionSurface {
 
   /** Fold events appended since the previous access. */
   private _processDelta(): void {
-    const tailSeq = this.baseSeq + this.log.length - 1
-    for (let seq = this._lastProcessedSeq + 1; seq <= tailSeq; seq++) {
-      const index = seq - this.baseSeq
+    const length = this.log.length
+    if (this._foldedLength === length) return
+    const next = this._lastProcessedSeq + 1
+    const span = dshReplaySpan(this.baseSeq,length,next)
+    if (!span) throw new RangeError('Invalid session surface replay window')
+    const [start,end] = span
+    for (let seq = next, index = start; seq < end; seq++, index++) {
       // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded by the loop condition
       const event = this.log[index]!
       const pending = this._pendingPlan
-      if (pending?.event === event && pending.expectedSeq === seq) {
+      const action = pending && dshSurfaceAdvance(seq, pending.expectedSeq, pending.event === event)
+      if (pending && action && action.use) {
         applySurfacePlan(this._state, pending.plan)
       } else {
         applySurfaceEvent(this._state, event, SessionSeq(seq), this.log, this.baseSeq, this.projections)
       }
-      if (pending !== undefined && pending.expectedSeq <= seq) this._pendingPlan = undefined
+      if (action && action.clear) this._pendingPlan = undefined
       this._lastProcessedSeq = SessionSeq(seq)
     }
+    this._foldedLength = length
   }
 
   /** Cached messages cannot outlive the definitions that interpreted their log. */
   private _assertProjections(): void {
     const candidate = this._pendingPlan
-    const pending = candidate !== undefined && this.log[candidate.expectedSeq - this.baseSeq] === candidate.event
-      ? candidate.plan : undefined
+    const pending = candidate !== undefined && dshSurfaceAdvance(
+      candidate.expectedSeq, candidate.expectedSeq,
+      this.log[candidate.expectedSeq - this.baseSeq] === candidate.event,
+    ).use ? candidate.plan : undefined
     const required = pending?.kind === 'project'
       ? [...this._state.projections, pending.projection]
       : this._state.projections

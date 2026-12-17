@@ -1498,6 +1498,14 @@ describe('bubblewrap preparation script', () => {
 })
 
 describe('DeepSeek e2e workflow', () => {
+  it('reserves automatic live API calls for trusted events in configured repositories', () => {
+    const job = workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e')
+    expect(job['if']).toBe(
+      "(github.event_name == 'workflow_dispatch' || github.repository == 'deepseek-harness/deepseek-harness' || vars.DSH_LIVE_E2E == 'true')"
+      + " && (github.event_name != 'pull_request' || !(github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]'))",
+    )
+  })
+
   it('prepares bubblewrap from the pinned payload without a package transaction', () => {
     const workflow = loadWorkflow('.github/workflows/e2e.yml')
     const e2e = workflowJob(workflow, 'e2e')
@@ -2392,7 +2400,8 @@ describe('Weighted approval credentials', () => {
 describe('Plugin compatibility workflows', () => {
   const CHECK_ACTION = 'deepseek-harness/deepseek-harness-check/plugin-compat@master'
   const NODE_VERSION = '${{ env.PRIMARY_NODE_VERSION }}'
-  const ANALYZED_RUN = "github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && !contains(fromJSON('[\"skipped\", \"cancelled\", \"action_required\"]'), github.event.workflow_run.conclusion)"
+  const UPSTREAM = "github.repository == 'deepseek-harness/deepseek-harness'"
+  const ANALYZED_RUN = UPSTREAM + " && github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && !contains(fromJSON('[\"skipped\", \"cancelled\", \"action_required\"]'), github.event.workflow_run.conclusion)"
 
   /** The one step of a plugin-compat job, which calls the check action with a job command. */
   function onlyStep(workflow: Record<string, unknown>, name: string): unknown {
@@ -2420,7 +2429,7 @@ describe('Plugin compatibility workflows', () => {
     const types = workflowJob(analysis, 'types')
     expect(types).toMatchObject({
       'name': 'declarations',
-      'if': "!github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)",
+      'if': UPSTREAM + " && !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)",
       'timeout-minutes': 30,
       'strategy': { 'fail-fast': false, 'matrix': { side: ['before', 'after'] } },
     })
@@ -2502,7 +2511,7 @@ describe('Plugin compatibility workflows', () => {
 
     // The daily run only deletes expired preview refs, with the contents token alone.
     const prune = workflowJob(publisher, 'prune-previews')
-    expect(prune).toMatchObject({ if: "github.event_name == 'schedule'", permissions: { contents: 'write' } })
+    expect(prune).toMatchObject({ if: UPSTREAM + " && github.event_name == 'schedule'", permissions: { contents: 'write' } })
     expect(onlyStep(publisher, 'prune-previews')).toEqual({ uses: CHECK_ACTION, with: { 'command': 'prune', 'node-version': NODE_VERSION } })
   })
 })

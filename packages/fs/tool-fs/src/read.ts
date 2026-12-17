@@ -4,12 +4,12 @@
  * @module @deepseek-ai/dsh-tool-fs/src/read
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Context, resolveReadTarget } from '@deepseek-ai/cordis'
 import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ReadResultView, ToolExecution, ToolResult } from '@deepseek-ai/dsh-tools'
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
 import { buildWindow, formatReadOutput, langFromPath, readMetaFromMeta } from './read-render.ts'
-import { requireRegularReadTarget, resolveRegularReadTarget } from './read-target.ts'
+import { requireRegularReadTarget } from './read-target.ts'
 import type { CallFileSelection, CallFiles } from './exec-host.ts'
 
 /** Default and maximum number of lines returned by one `read` call (the `readLimit` config). */
@@ -68,15 +68,25 @@ async function loadReadChunks(
   filePath: string,
   streamMinSize: number,
 ): Promise<{ target: FsTarget; info: FsInfo; chunks: AsyncIterable<string> | readonly string[] }> {
+  // Compound providers own resolution. The execution host checks both roots
+  // in its read RPC before loading content. Local reads authorize below.
   if (files.fs.readRegular !== undefined) {
     const result = await files.fs.readRegular(filePath, { ...files.resolveOptions, streamMinSize })
     const info = requireRegularReadTarget(ctx, result.target, result.status === 'absent' ? undefined : result.info, exec)
     const chunks = result.status === 'file' ? [result.content] : await files.fs.streamText(result.target, exec.signal)
     return { target: result.target, info, chunks }
   }
-  // One stat: absence observation OR type check + size routing + present version.
-  // A concurrent write can only make a later guarded mutation fail stale and require reread.
-  const { target, info } = await resolveRegularReadTarget(ctx, files, exec, filePath)
+  // Resolve
+  // against this call's backend first. Local receipts never authorize a remote.
+  const session = exec.agent?.session
+  const store = ctx.get('spillStore') as {
+    verifiedSpillRoot?(owner: string, locator: string): Promise<string | undefined>
+  } | undefined
+  const grant = exec.host === undefined && session && exec.agent?.id === session.id
+    ? await store?.verifiedSpillRoot?.(session.id, filePath) : undefined
+  const target = await resolveReadTarget(ctx[Context.root].fiber._disposables.runtime,
+    files.fs, filePath, files.resolveOptions, grant ? [grant] : [])
+  const info = requireRegularReadTarget(ctx, target, await files.fs.stat(target, exec.signal), exec)
   // Stream when the file is large OR size is unknown, so a size-less backend
   // never buffers an arbitrarily large file.
   const chunks = info.size === undefined || info.size >= streamMinSize

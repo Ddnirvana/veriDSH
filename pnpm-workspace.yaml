@@ -1,6 +1,8 @@
 packages:
   - vendor/*
   - vendor/im/*
+  # The pinned SDK supplies build inputs and has its own dependency graph.
+  - "!vendor/vharness-dist"
   - packages/*/*
   # The Landlock launcher is developed with its harness consumers but keeps
   # its native build and publication scripts under native/system.

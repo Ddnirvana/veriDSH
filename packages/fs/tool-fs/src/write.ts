@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-fs'
 import { computeHunkDiffs, diffsFromMeta, pathFromMeta } from './diff.ts'
 import { remediateFsError } from './error.ts'
 import { mutationResult } from './mutation-result.ts'
+import { mutationTarget as resolveMutationTarget } from './session-cwd.ts'
 import type { CallFileSelection } from './exec-host.ts'
 import type { FsSandboxController } from './sandbox.ts'
 
@@ -114,7 +115,7 @@ export function applyWriteTool(ctx: Context, sandbox: FsSandboxController, withE
       // an escalating call throws its distinct text on any non-grant.
       const policy = await sandbox.resolvePolicy('write', args, exec)
       const files = await selection.files(exec)
-      const target = await files.fs.resolve(input.filePath, files.resolveOptions)
+      const target = await resolveMutationTarget(ctx, files, exec, input.filePath, 'write')
       // Single-slot decision: the policy plugin produces createIfAbsent/
       // replaceIfVersion; the bare default is undefined (unconditional). No stat.
       const intent = await ctx.waterfall('fs/write-intent', target, exec, () => undefined)

@@ -1,3 +1,4 @@
+import { dshInputBudget, dshSummaryTransaction } from '@deepseek-ai/cordis'
 /**
  * Load-time validation and routed-model policy resolution for compaction-basic.
  *
@@ -73,14 +74,16 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   }
 
   const headroomTokens = config.headroomTokens ?? 65_536
-  const maxTokens = config.maxTokens ?? headroomTokens
+  const maxTokens = dshSummaryTransaction.cap(config.maxTokens, undefined, headroomTokens) === 1
+    ? config.maxTokens ?? headroomTokens : headroomTokens
   assertPositiveInteger('BasicCompactionConfig.maxTokens (explicit or from headroomTokens)', maxTokens)
   const thresholdRatio = config.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
   const retention = resolveRetention(config, { retainRatio: DEFAULT_RETAIN_RATIO })
   validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
   const modelPolicies = resolveModelPolicies(config.modelPolicies)
   for (const [index, policy] of modelPolicies.entries()) {
-    if (policy.maxTokens === undefined && config.maxTokens === undefined
+    // An explicit global cap defeats a model-specific headroom default.
+    if (dshSummaryTransaction.cap(policy.maxTokens, config.maxTokens, policy.headroomTokens) === 3
       && policy.headroomTokens !== undefined) {
       policy.maxTokens = policy.headroomTokens
     }
@@ -169,7 +172,7 @@ export function resolveCompactSpec(
       + 'must be a non-negative integer',
     )
   }
-  const messageBudgetTokens = contextWindow - reservedCompletionTokens
+  const messageBudgetTokens = dshInputBudget(contextWindow, reservedCompletionTokens)
   if (messageBudgetTokens <= 0) {
     throw new TargetPressureConfigError(
       targetKey,

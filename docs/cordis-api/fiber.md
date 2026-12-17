@@ -231,6 +231,23 @@ Raw input retained for the next activation, without evaluating expressions or va
 
 [Source](../../vendor/cordis/src/fiber.ts)
 
+### fiber.adoptProfileConfig(config, effective)
+
+```ts cordis-catalog
+/** Publish the validated config of an Include whose staged tree is already active.
+ * @param config Raw Include configuration.
+ * @param effective Validated configuration for the published tree.
+ */
+adoptProfileConfig(config: unknown, effective: unknown): void
+```
+
+Publish the validated config of an Include whose staged tree is already active.
+
+- `config` — Raw Include configuration.
+- `effective` — Validated configuration for the published tree.
+
+[Source](../../vendor/cordis/src/fiber.ts)
+
 ### fiber.effectiveConfig
 
 ```ts cordis-catalog

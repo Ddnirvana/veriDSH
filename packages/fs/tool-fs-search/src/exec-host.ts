@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh-tool-fs-search/exec-host
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Context, resolveReadTarget } from '@deepseek-ai/cordis'
 import type { ExecHostContext, ExecHostExecResult, ExecHostRegistry, ExecHostRemoteFailure, ExecHostRunner } from '@deepseek-ai/dsh-exec-host'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { HostUnavailableError, type ToolHostTarget, type ToolExecution } from '@deepseek-ai/dsh-tools'
@@ -19,6 +19,7 @@ import { SearchError, interpretRipgrep, type RipgrepRun } from './search-core.ts
 
 /** One search of {@link execHostSearch}: ripgrep arguments, and the directory to run in, the exec host's own when undefined. */
 export interface ExecHostSearchRequest {
+  readonly root?: string
   readonly argv: readonly string[]
   readonly cwd: string | undefined
 }
@@ -40,6 +41,45 @@ export async function execHostSearch(request: ExecHostSearchRequest, host: ExecH
       + 'or @vscode/ripgrep has no build for its architecture; the Harness log names the cause')
   }
   const workdir = request.cwd ?? host.cwd
+  if (request.root !== undefined) {
+    // Resolve before invoking ripgrep on this machine. A missing leaf may
+    // still traverse a symlink, so resolve the closest existing ancestor.
+    const locate = async (base: string, name: string) => {
+      const display = host.path.resolve(base, name)
+      let current = display
+      for (;;) {
+        try {
+          const physical = await host.fs.realpath(current)
+          return { display, real: host.path.resolve(physical, host.path.relative(current, display)) }
+        } catch (error) {
+          if ((error as { code?: string }).code !== 'ENOENT' || current === host.path.dirname(current)) throw error
+          current = host.path.dirname(current)
+        }
+      }
+    }
+    type Entry = { display: string; real: string }
+    const authority = (host as typeof host & {
+      authority?: { read(path: string, entry: Entry, root: Entry, cwd: Entry): Promise<void> }
+    }).authority
+    if (authority) {
+      await authority.read(request.root, await locate(workdir, request.root), await locate(host.cwd, '.'), await locate(workdir, '.'))
+    } else {
+      // An in-process provider can use its module bindings. A serialized
+      // worker without the injected authority must fail before exec.
+      const ctx = new Context()
+      try {
+        await resolveReadTarget(ctx[Context.root].fiber._disposables.runtime, {
+          async resolve(name, opts) {
+            const entry = await locate(opts?.cwd ?? host.cwd, name)
+            return { ...entry, displayPath: entry.display }
+          },
+          processPath: (entry: Entry) => entry.real,
+        }, request.root, { cwd: workdir })
+      } finally {
+        await ctx.fiber.dispose()
+      }
+    }
+  }
   return { ...await host.exec([host.ripgrep, '--no-config', ...request.argv], { cwd: workdir }), workdir }
 }
 
@@ -62,7 +102,7 @@ const searchResult = z.object({
  *   when the exec host cannot run the search or its outcome is unknown.
  */
 export type ExecHostSearch = (
-  exec: ToolExecution, target: ToolHostTarget, toolName: string, argv: readonly string[], rawOutputMaxBytes: number,
+  exec: ToolExecution, target: ToolHostTarget, toolName: string, argv: readonly string[], rawOutputMaxBytes: number, root?: string,
 ) => Promise<RipgrepRun>
 
 /**
@@ -81,12 +121,14 @@ export function createExecHostSearch(ctx: Context): ExecHostSearch {
     // One registry provides `execHosts` at a time, so its unload clears its own definition.
     scoped.effect(() => () => { defined = undefined })
   })
-  return async (exec, target, toolName, argv, rawOutputMaxBytes) => {
+  return async (exec, target, toolName, argv, rawOutputMaxBytes, root) => {
     if (defined === undefined) throw new HostUnavailableError(target.id)
     const { execHosts, run } = defined
     let result: ExecHostSearchResult
     try {
-      result = await run(execHosts.handle(target.id), { argv, cwd: target.cwd }, { signal: exec.signal })
+      result = await run(execHosts.handle(target.id), {
+        argv, cwd: target.cwd, ...root === undefined ? {} : { root },
+      }, { signal: exec.signal })
     } catch (error: unknown) {
       if (exec.signal.aborted) {
         throw new SearchError(`${toolName} was aborted before completion (tool timeout or caller cancellation)`, 'SEARCH_ABORTED', { cause: error })

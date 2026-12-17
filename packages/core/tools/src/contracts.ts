@@ -55,6 +55,7 @@ export interface ToolGuidance {
 
 /** A registered tool: its schema plus the execution function. */
 export interface ToolDefinition extends ToolSchema {
+  readonly validationOwnership?: 'HarnessEnforced' | 'RawHandlerOwned'
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
   /**

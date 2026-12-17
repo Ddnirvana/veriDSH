@@ -432,6 +432,7 @@ export class LlmRuntime extends TypertRemoteService {
       const retryPolicy = adapter.providerRetryPolicy(provider)
         ?? resolveRetryPolicy(undefined, `llm: provider "${provider}" retryPolicy`)
       registrations.push({
+        verifiedIdentity: Symbol(),
         adapter,
         provider: { id: info.id, name: info.name },
         retryPolicy,
@@ -758,6 +759,14 @@ export class LlmRuntime extends TypertRemoteService {
     signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
     return this.resolveModelInfoFor(this.registration(provider), model, signal)
+  }
+
+  /** Opaque identity of the adapter selected by a model metadata probe.
+   * @param provider Provider identifier.
+   * @returns The current registration identity, or undefined for a missing adapter.
+   */
+  verifiedModelRegistration(provider: string): symbol | undefined {
+    return this.adapters.get(provider)?.verifiedIdentity
   }
 
   private async resolveModelInfoFor(
@@ -1202,6 +1211,7 @@ function detachDirectoryEntry(entry: LlmConfigurableProvider): LlmConfigurablePr
 }
 
 interface AdapterRegistration {
+  readonly verifiedIdentity: symbol
   readonly adapter: LlmAdapter
   readonly provider: LlmProviderInfo
   readonly retryPolicy: ResolvedRetryPolicy

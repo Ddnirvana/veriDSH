@@ -79,7 +79,15 @@ type JsonWalkFrame =
   | { kind: 'object'; source: Record<string, unknown>; keys: string[]; index: number; key: string; target: { [key: string]: JsonValue } | undefined }
 
 /** Validate lossless JSON iteratively, optionally materializing a detached snapshot. */
-function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | undefined {
+type ContainerCheck = (value: object, array: boolean) => boolean
+type ValueEnvelope = {
+  number(value: number): boolean
+  array(length: number, keys: number): boolean
+  record(value: object, keys: readonly PropertyKey[]): boolean
+}
+
+function walkJsonValue(value: unknown, detach: boolean, checkContainer?: ContainerCheck,
+  envelope?: ValueEnvelope): JsonValue | true | undefined {
   const ancestors = new Set<object>()
   let root: JsonValue | undefined
   let parent: JsonWalkFrame | undefined
@@ -106,15 +114,16 @@ function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | unde
     } else if (typeof current === 'boolean' || typeof current === 'string') {
       assign(current)
     } else if (typeof current === 'number') {
-      if (!Number.isFinite(current) || Object.is(current, -0)) return undefined
+      if (!(envelope?.number(current) ?? (Number.isFinite(current) && !Object.is(current, -0)))) return undefined
       assign(current)
     } else {
       if (typeof current !== 'object') return undefined
       if (ancestors.has(current)) return undefined
       if (Array.isArray(current)) {
-        if (!hasPlainArrayPrototype(current)) return undefined
+        if (!(checkContainer?.(current,true) ?? hasPlainArrayPrototype(current))) return undefined
         const length = current.length
-        if (Reflect.ownKeys(current).length !== length + 1) return undefined
+        const keyCount = Reflect.ownKeys(current).length
+        if (!(envelope?.array(length, keyCount) ?? (keyCount === length + 1))) return undefined
         const target = detach ? [] as JsonValue[] : undefined
         if (target !== undefined) assign(target)
         let indices: number[] | undefined
@@ -125,8 +134,8 @@ function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | unde
         }
         frames.push({ kind: 'array', source: current, length: indices?.length ?? length, index: 0, key: 0, indices, target })
       } else {
-        if (!hasPlainObjectPrototype(current)) return undefined
-        const keys = enumerableStringKeys(current)
+        if (!(checkContainer?.(current,false) ?? hasPlainObjectPrototype(current))) return undefined
+        const keys = envelope === undefined ? enumerableStringKeys(current) : checkedRecordKeys(current, envelope)
         if (keys === undefined) return undefined
         const target = detach ? {} as { [key: string]: JsonValue } : undefined
         if (target !== undefined) assign(target)
@@ -170,6 +179,15 @@ function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | unde
  * @param value - candidate value to validate and detach.
  * @returns the detached snapshot, or `undefined` when the value is not losslessly JSON-serializable.
  */
+function checkedRecordKeys(value: object, envelope: ValueEnvelope): string[] | undefined {
+  const keys = Reflect.ownKeys(value)
+  return envelope.record(value, keys) ? keys as string[] : undefined
+}
+
+export function snapshotJsonValueWithContainers<T>(value: T, checkContainer: ContainerCheck, envelope?: ValueEnvelope): T | undefined {
+  return walkJsonValue(value, true, checkContainer, envelope) as T | undefined
+}
+
 export function snapshotJsonValue<T>(value: T): T | undefined {
   return walkJsonValue(value, true) as T | undefined
 }

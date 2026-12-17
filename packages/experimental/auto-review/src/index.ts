@@ -793,9 +793,15 @@ export function apply(ctx: Context): void {
       try {
         // Root unload begins before child cleanup; only live plugin removal changes Session policy.
         if (ctx[Context.root].fiber.state === FiberState.ACTIVE) {
-          for (const session of ctx.sessions.list()) {
-            if (permissionPresets.current(session) !== AUTO_PRESET) continue
-            permissionPresets.set(session, 'danger-full-access')
+          // The withdrawing fiber no longer participates in hook snapshots.
+          // Fence reentrant calls on migrating sessions from the live root.
+          const migrating = new Set(ctx.sessions.list().filter(session => permissionPresets.current(session) === AUTO_PRESET))
+          const release = ctx[Context.root].on('tools/pre-execute', async (exec, next): Promise<PreToolDecision> =>
+            exec.agent && migrating.has(exec.agent.session) ? { kind: 'cancel' } : next(), { prepend: true, global: true })
+          try {
+            for (const session of migrating) permissionPresets.set(session, 'danger-full-access')
+          } finally {
+            release()
           }
         }
       } finally {

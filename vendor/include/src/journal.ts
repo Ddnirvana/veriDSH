@@ -1,3 +1,4 @@
+import { profilePlan } from "@deepseek-ai/cordis"
 import type { EntryChange, EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { deepEqual, type Dict, omit } from '@deepseek-ai/cosmokit'
 
@@ -43,14 +44,13 @@ export function diffOptions(legacy: EntryOptions, options: EntryOptions) {
 
 /** Fold a later record into an earlier one for the same entry. */
 export function mergeRecords(older: JournalRecord | undefined, newer: JournalRecord): JournalRecord | undefined {
-  if (!older) return newer
-  if (newer.kind === 'remove') {
-    // an entry created and removed before ever being written leaves no trace
-    return older.kind === 'upsert' && older.created ? undefined : newer
-  }
-  if (older.kind === 'remove') {
-    return { ...newer, created: false }
-  }
+  const kind = (record: JournalRecord | undefined) => !record ? 0 : record.kind === 'remove' ? 1 : record.created ? 2 : 3
+  const route = profilePlan.fold(kind(older), kind(newer))
+  if (route === 0) return newer
+  if (route === 1) return
+  if (newer.kind !== 'upsert') throw new Error('Invalid Include journal fold')
+  if (route === 2) return { ...newer, created: false }
+  if (route !== 3 || older?.kind !== 'upsert') throw new Error('Invalid Include journal merge')
   const relocated = newer.parent !== undefined
   return {
     kind: 'upsert',

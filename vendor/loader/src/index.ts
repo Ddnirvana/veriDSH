@@ -1,3 +1,4 @@
+import { RejectedEntries } from "./verified-reload-entries.ts"
 import { Context, FiberState, Inject, Service, ValidationError, type Fiber } from '@deepseek-ai/cordis'
 import { defineProperty, isNullable, type Awaitable, type Dict } from '@deepseek-ai/cosmokit'
 import { ModuleLoader } from './internal.ts'
@@ -75,6 +76,17 @@ export namespace Loader {
  * Subclasses provide persistence by implementing `commit(change)` on `EntryTree`.
  */
 export class Loader extends EntryTree {
+  readonly rejectedProfileEntries=new RejectedEntries();
+  *activeEntries() {yield* super.entries()}
+  override getTasks() {
+    return [...this.activeEntries()].flatMap(entry=>{
+      const task=entry._initTask || entry.fiber?.inertia
+      return task ? [task] : []
+    })
+  }
+  *loaderInventoryView(): Generator<Entry,void,void> {yield* this.rejectedProfileEntries.inventory(this.activeEntries())}
+  override *entries(): Generator<Entry,void,void> {yield* this.loaderInventoryView()}
+
   declare [Service.metadata]: Loader.Intercept
 
   public envData = process.env.CORDIS_SHARED
@@ -150,6 +162,11 @@ export class Loader extends EntryTree {
       // 1. set `fiber.entry`
       if (fiber.parent[Entry.key] && !fiber.entry) {
         fiber.entry = fiber.parent[Entry.key]
+        const owner=fiber.entry
+        if (owner && owner!==fiber.parent.fiber?.entry) {
+          fiber._disposables.resourceNames=()=>owner.options.exclusiveResources
+          fiber._disposables.rowId=()=>owner.id
+        }
         // FIXME merge config
         Inject.resolve(fiber.entry!.options.inject, fiber.inject)
       }

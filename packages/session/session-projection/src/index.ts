@@ -1,3 +1,4 @@
+import { DshProjectionOwners } from '@deepseek-ai/cordis'
 /**
  * Service Definition and drive registry for the session-projection capability seam: the merge-extensible client-view type
  * table, the `ProjectionDefinition` state-driven computation unit contract,
@@ -315,6 +316,7 @@ function cursorBefore(offset: SessionLogOffset): SessionSeqCursor {
 export class SessionProjectionRegistry extends Service {
   static inject = ['sessionData']
 
+  private readonly owners = new DshProjectionOwners()
   private readonly viewCells = new Map<string, ViewEntry>()
   /** Stable summary key set; dropped whenever the key table changes. */
   private summaryKeySet: ReadonlySet<Extract<keyof SessionProjectionMap, string>> | undefined
@@ -449,19 +451,23 @@ export class SessionProjectionRegistry extends Service {
       // Registers the state synchronously; the result is its effect disposer and the
       // handle's thenable. A `stateVersion` conflict throws here, before the view table moves.
       state = this.ctx.sessionData.register(definition)
+      // The native state definition has accepted the shape. Claim the
+      // shared view generation before exposing a new subscriber.
+      const membership = this.owners.acquire(key, erased.stateVersion, erased.wire?.summary)
+      if (membership.kind !== 'joined') throw new Error('Incompatible projection generation')
       if (existing === undefined || existing.refs === 0) {
         registration = { def: erased, cells: new WeakMap(), refs: 1 }
         this.viewCells.set(key, registration)
         this.summaryKeySet = undefined
       } else {
-        existing.refs += 1
+        existing.refs = membership.count
         registration = existing
       }
       // Both disposers belong to this effect: Cordis adopts them and drops the
       // state registration from the fiber, so an owner that adopts this effect's
       // disposer releases the state when it releases the view.
       return [state, () => {
-        registration.refs -= 1
+        registration.refs = membership.release()
         if (registration.refs === 0) {
           this.summaryKeySet = undefined
         }

@@ -1,5 +1,5 @@
 /** Internal patch outcomes, failure diagnostics, and operation-local plans. */
-import type { FsErrorCode, FsTarget } from '@deepseek-ai/dsh-fs'
+import type { FsError, FsErrorCode, FsTarget } from '@deepseek-ai/dsh-fs'
 import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 
@@ -81,6 +81,7 @@ export type PlannedOperation = {
 
 /** Resolved operations and path-resolution refusals in one parsed patch. */
 export interface PatchPlan {
+  denied?: ReadonlyMap<number, FsError>
   /** Resolved operations in patch order. */
   operations: PlannedOperation[]
   /** Resolution refusals; unresolvable paths retain their raw patch spelling. */

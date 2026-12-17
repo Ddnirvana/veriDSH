@@ -1,3 +1,4 @@
+import { dshOwnCatalogEvent, dshCatalogRecord } from '@deepseek-ai/cordis'
 /**
  * Parent-owned durable subagent catalog events and their chunked projection.
  *
@@ -132,8 +133,16 @@ export const subagentCatalogProjectionDefinition = {
   stateSchema,
   init: (_header: SessionHeader, inheritedEventCount: SessionLogOffset) => ({ inheritedEventCount }),
   apply: (state, event: SessionEvent) => {
-    if (event.type !== 'subagent/catalog' || event.seq < state.inheritedEventCount) return state
-    return { ...state, head: appendChunkedList(state.head, eventDataSchema.parse(event.data)) }
+    if (event.type !== 'subagent/catalog' || !dshOwnCatalogEvent(event.seq, state.inheritedEventCount, true)) return state
+    const row = eventDataSchema.parse(event.data)
+    // Version 3 adds a validated sibling name. Project the same durable
+    // identity and mode onto the existing wire and retain the full row.
+    const identity = row.version === 3 ? {
+      version: row.mode === 'external' ? 2 : 1,
+      childId: row.childId, childCreatedAt: row.childCreatedAt, mode: row.mode, label: row.label,
+    } : row
+    if (!dshCatalogRecord(identity)) throw new Error('Invalid subagent catalog record')
+    return { ...state, head: appendChunkedList(state.head, row) }
   },
   stateVersion: 6,
   wire: { viewSchema, view: subagentCatalogEntries },

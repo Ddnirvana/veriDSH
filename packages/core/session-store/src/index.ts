@@ -1,3 +1,4 @@
+import { DshSessionPublication, DshStoreLanes, dshJournalHeader, dshJsonContainer, dshValueEnvelope, publishDshObservers, settleDshSessionCheckpoint, type Activity } from '@deepseek-ai/cordis'
 /**
  * Event-sourced session service: append-only session log, in-memory store, and
  * the derived LLM message history. Persistence is a plugin concern (subscribe
@@ -7,7 +8,7 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import { deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+import { deepFreeze, snapshotJsonValueWithContainers } from '@deepseek-ai/dsh-util-values'
 import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import { HarnessError } from '@deepseek-ai/dsh-error'
@@ -66,20 +67,14 @@ function invokeContainedSessionObservers(
   args: unknown[],
   callbacks: SessionCallback[],
 ): void {
-  for (const callback of callbacks) {
-    try {
-      const returned: unknown = callback(...args)
-      void Promise.resolve(returned).catch((error: unknown) => {
-        ctx.logger.warn(`session "${id}": ${name} listener rejected: ${String(error)}`)
-      })
-    } catch (error: unknown) {
-      ctx.logger.warn(`session "${id}": ${name} listener threw: ${String(error)}`)
-    }
-  }
+  publishDshObservers(callbacks, callback => callback(...args), (kind, error) => {
+    ctx.logger.warn(`session "${id}": ${name} listener ${kind}: ${String(error)}`)
+  })
 }
 
 /** All mutable lifecycle state for one exact store entry. */
 interface SessionEntry {
+  readonly publication: Activity
   readonly id: SessionId
   readonly session: SessionInterface
   readonly carrier: Scoped<SessionInterface>
@@ -199,6 +194,10 @@ function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: Ses
   const { type, data, surface } = snapshot
   const event = deepFreeze({ type, seq, time: Date.now(), data, ...surface } as SessionEvent)
   validateSessionEventData(event, `session event "${type}" at seq ${seq}`)
+  if (event.type === 'request/header') {
+    const status = dshJournalHeader(event.data.reason, event.data.startsSeries, false)
+    if (status !== 0) throw new Error('request/header has an invalid reason or startsSeries marker')
+  }
   return event
 }
 
@@ -209,6 +208,7 @@ function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: Ses
  * and plugins reach live instances through `ctx.sessions`.
  */
 export class Session implements SessionInterface {
+  private readonly commitLane = new DshSessionPublication()
   /**
    * Surface-accepted references to the data's events, read by the surface and
    * the incremental folds. Transitional: it holds the same event objects as the
@@ -370,10 +370,12 @@ export class Session implements SessionInterface {
     ...opts: [opts?: SurfaceIntent]
   ): SessionEvent | readonly SessionEvent[] {
     if (typeof type !== 'string') return this.#appendEvents(type)
-    this.publicationEntry()
+    const origin = this.publicationEntry()
     const snapshot = snapshotAppend(type, data, opts[0], `session event "${type}"`)
     // Payload getters can detach the Session while the snapshots are read.
     const entry = this.publicationEntry()
+    // A getter can detach and replace a writer during the payload snapshot.
+    origin?.publication.validate()
     const event = createAppendEvent(snapshot, SessionSeq(this.log.length))
     this.commit(event, entry)
     return event
@@ -386,7 +388,7 @@ export class Session implements SessionInterface {
    * @throws before changing the log if any candidate or synchronous dispatch validation fails.
    */
   #appendEvents(inputs: readonly SessionEventInput[]): readonly SessionEvent[] {
-    this.publicationEntry()
+    const origin = this.publicationEntry()
     if (inputs.length === 0) return []
     const snapshots = Array.from({ length: inputs.length }, (_, index) => {
       const input = inputs.at(index)
@@ -396,9 +398,12 @@ export class Session implements SessionInterface {
     })
     // Payload getters may append to or detach the Session.
     const entry = this.publicationEntry()
+    // A getter can detach and replace a writer during the payload snapshot.
+    origin?.publication.validate()
     const startSeq = this.log.length
     const events = snapshots.map((snapshot, index) => createAppendEvent(snapshot, SessionSeq(startSeq + index)))
     const acceptSurface = this.surfaceManager.prepareBatch(events)
+    const receipt = entry === undefined ? undefined : this.commitLane.prepareBatch(startSeq, events.length)
     if (entry !== undefined) entry.appending = true
     try {
       const publications = entry === undefined ? [] : events.map((event) => {
@@ -409,6 +414,8 @@ export class Session implements SessionInterface {
       for (const event of events) this.log.push(event)
       this.data.append(events)
       acceptSurface()
+      // Seal the full span before exposing its first event to observers.
+      receipt?.commit(this.log.length)
       if (entry !== undefined) {
         for (const { event, args, callbacks } of publications) {
           this.batchPublication = event
@@ -416,6 +423,7 @@ export class Session implements SessionInterface {
         }
       }
     } finally {
+      receipt?.release()
       this.batchPublication = undefined
       if (entry !== undefined) {
         entry.appending = false
@@ -436,12 +444,18 @@ export class Session implements SessionInterface {
    * @returns the record's sequence number.
    */
   #appendRecord(type: PluginRecordType, data: unknown): SessionSeq {
-    this.publicationEntry()
+    const origin = this.publicationEntry()
     const dataSnapshot = snapshotJsonValue(data)
     if (dataSnapshot === undefined) {
       throw new Error(`plugin record "${type}" carries non-JSON-serializable data`)
     }
     const entry = this.publicationEntry()
+    // A getter can detach and replace a writer during the payload snapshot.
+    origin?.publication.validate()
+    // Payload getters can replace the attachment. Validate the lease read
+    // before snapshotting, even if the same Session object is live again.
+    const sourceEntry = origin ?? entry
+    sourceEntry?.publication.validate()
     const record: unknown = deepFreeze({
       type,
       seq: SessionSeq(this.log.length),
@@ -481,6 +495,7 @@ export class Session implements SessionInterface {
   private commit(event: SessionEvent, entry: SessionEntry | undefined): void {
     this.surfaceManager.validateNext(event)
 
+    const receipt = entry === undefined ? undefined : this.commitLane.prepare(event.seq)
     if (entry !== undefined) entry.appending = true
     try {
       const callbackArgs: unknown[] = [this, event]
@@ -489,13 +504,16 @@ export class Session implements SessionInterface {
         : collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...callbackArgs])
       this.log.push(event)
       this.data.append([event])
+      receipt?.commit(this.log.length)
       if (entry !== undefined && callbacks !== undefined) {
         invokeContainedSessionObservers(entry.emitCtx, 'session/event', entry.id, callbackArgs, callbacks)
       }
     } finally {
-      if (entry !== undefined) {
-        entry.appending = false
-        if (entry.detachRequested && entry.announcement !== 'dispatching') entry.detach()
+      try { receipt?.release() } finally {
+        if (entry !== undefined) {
+          entry.appending = false
+          if (entry.detachRequested && entry.announcement !== 'dispatching') entry.detach()
+        }
       }
     }
   }
@@ -607,6 +625,7 @@ export class Session implements SessionInterface {
  */
 export class SessionStore extends Service implements SessionStoreInterface {
   private store = new Map<SessionId, SessionEntry>()
+  private readonly publicationLanes = new DshStoreLanes()
   private readonly projections: SessionMessageProjection[] = []
 
   get messageProjections(): readonly SessionMessageProjection[] {
@@ -669,6 +688,7 @@ export class SessionStore extends Service implements SessionStoreInterface {
     if (this.store.has(id)) throw new Error(`session "${id}" already exists`)
     if (attachments.get(session) != null) throw new Error(`session "${id}" is already attached to a store`)
     const entry: SessionEntry = {
+      publication: this.publicationLanes.reserve(id),
       id,
       session,
       carrier,
@@ -703,6 +723,7 @@ export class SessionStore extends Service implements SessionStoreInterface {
     // later same-id lifecycle.
     /* v8 ignore next -- enter() rejects replacement while this single-shot detach capability is live. */
     if (this.store.get(entry.id) !== entry) return
+    this.publicationLanes.release(entry.id, entry.publication, true)
     this.store.delete(entry.id)
     attachments.set(entry.session, null)
     if (entry.announcement !== 'pending') this.emitDisposed(entry)
@@ -730,6 +751,7 @@ export class SessionStore extends Service implements SessionStoreInterface {
           this.ctx.logger.warn(`session "${entry.id}": session/created listener rejected: ${String(error)}`)
         })
       }
+      this.publicationLanes.attach(entry.id, entry.publication)
       entry.announcement = 'complete'
     } catch (error: unknown) {
       entry.announcement = 'failed'
@@ -768,9 +790,9 @@ export class SessionStore extends Service implements SessionStoreInterface {
         return Promise.reject(error)
       }
     }))
-    const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-    if (failure !== undefined) throw failure.reason
-    return callbacks.length > 0
+    // The native values remain opaque. The kernel distinguishes a settled
+    // durability participant from an empty snapshot and orders rejections.
+    return settleDshSessionCheckpoint(callbacks.length, results)
   }
 
   /** Return the exact live entry; detached/prepared objects reject. */
@@ -793,3 +815,7 @@ export class SessionStore extends Service implements SessionStoreInterface {
 }
 
 export default SessionStore
+
+function snapshotJsonValue<T>(value: T): T | undefined {
+  return snapshotJsonValueWithContainers(value, dshJsonContainer, dshValueEnvelope)
+}

@@ -1,3 +1,4 @@
+import { dshChildDiagnostic, dshProviderOutcome } from '@deepseek-ai/cordis'
 /**
  * Provider-side vocabulary for OUT-OF-PROCESS subagent backends — the pieces
  * that enforce this seam's own contracts around a child in another process:
@@ -30,7 +31,7 @@ const utf8Decoder = new TextDecoder()
  */
 function limitSubagentDiagnostic(diagnostic: string): string {
   const bytes = utf8Encoder.encode(diagnostic)
-  if (bytes.byteLength <= MAX_SUBAGENT_DIAGNOSTIC_BYTES) return diagnostic
+  if (dshChildDiagnostic(false, bytes.byteLength) !== 2) return diagnostic
 
   const suffixBytes = utf8Encoder.encode(DIAGNOSTIC_TRUNCATION_SUFFIX).byteLength
   let prefixBytes = MAX_SUBAGENT_DIAGNOSTIC_BYTES - suffixBytes
@@ -43,6 +44,11 @@ function limitSubagentDiagnostic(diagnostic: string): string {
 
 /** Enforce the byte limit on a provider-returned diagnostic. */
 function normalizeSubagentDiagnostic(result: SubagentResult): SubagentResult {
+  if (dshChildDiagnostic(result.stopReason === 'completed', 0) === 0) {
+    if (result.diagnostic === undefined) return result
+    const { diagnostic: _diagnostic, ...output } = result
+    return output
+  }
   return result.diagnostic === undefined
     ? result
     : { ...result, diagnostic: limitSubagentDiagnostic(result.diagnostic) }
@@ -153,12 +159,14 @@ export interface RunResultSettlement {
 export async function settleRunResult(parts: RunResultSettlement): Promise<SubagentResult> {
   try {
     const result = await parts.attempt()
-    return parts.cancelled()
+    return dshProviderOutcome(parts.cancelled(), false) === 1
       ? { output: parts.collectOutput(), stopReason: 'aborted' }
       : normalizeSubagentDiagnostic(result)
   } catch (error: unknown) {
     // Cover a rejection already queued when cancellation arrives.
-    if (parts.cancelled()) return { output: parts.collectOutput(), stopReason: 'aborted' }
+    const outcome = dshProviderOutcome(parts.cancelled(), true)
+    if (outcome === 1) return { output: parts.collectOutput(), stopReason: 'aborted' }
+    if (outcome !== 2) throw new Error('Invalid provider rejection decision')
     // Flatten post-publication transport failures while preserving diagnostics.
     try {
       parts.onError?.(toError(error), 'error')

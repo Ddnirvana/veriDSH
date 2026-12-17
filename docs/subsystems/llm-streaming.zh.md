@@ -1190,6 +1190,12 @@ async isModelInCatalog(provider: string, model: string): Promise<boolean>
  */
 async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmResolvedModelInfo>
 
+/** Opaque identity of the adapter selected by a model metadata probe.
+ * @param provider Provider identifier.
+ * @returns The current registration identity, or undefined for a missing adapter.
+ */
+verifiedModelRegistration(provider: string): symbol | undefined
+
 /**
  * Validate a conversation call config against its exact model capability and
  * materialize adapter-configured defaults. Unsupported explicit efforts

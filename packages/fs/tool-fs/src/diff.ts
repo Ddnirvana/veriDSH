@@ -1,3 +1,4 @@
+import { verifiedDiffHunks } from '@deepseek-ai/cordis'
 /**
  * Result-time contextual diff presentation for write and edit. Storage returns before/after
  * text; this model-facing layer derives one three-line-context card per applied hunk.
@@ -35,7 +36,7 @@ export type FsDiffMeta = { diffs: FileDiff[]; operation?: 'create' | 'update' }
 export function computeHunkDiffs(path: string, before: string, after: string): FileDiff[] {
   const patch = structuredPatch('', '', before, after, undefined, undefined, { context: DIFF_CONTEXT })
   const diffs: FileDiff[] = []
-  for (const hunk of patch.hunks) {
+  for (const hunk of verifiedDiffHunks(before,after,patch.hunks)) {
     const oldLines: string[] = []
     const newLines: string[] = []
     for (const line of hunk.lines) {

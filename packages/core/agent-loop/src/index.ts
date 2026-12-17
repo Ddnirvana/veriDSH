@@ -1,3 +1,5 @@
+import { DshLifetime, DshStartupBarrier } from '@deepseek-ai/cordis'
+import { DshStoreLanes } from '@deepseek-ai/cordis'
 /**
  * Concrete agent-loop plugin: creates scoped ReactLoopAgents, publishes them
  * through the agent/session registries, and owns their ordered teardown.
@@ -48,6 +50,7 @@ function throwCollectedFailures(failures: readonly unknown[], message: string): 
 /** Factory-level ownership: live agent teardowns plus in-flight public create/resume work. */
 class FactoryOwnership {
   private accepting = true
+  private readonly lifetime = new DshLifetime()
   private readonly teardown = new AbortController()
   private readonly liveAgents = new Set<() => Promise<void>>()
   private pendingWrappers = new Set<Promise<void>>()
@@ -65,30 +68,39 @@ class FactoryOwnership {
 
   /** Track one live agent's shared teardown until it has run. */
   track(dispose: () => Promise<void>): () => void {
+    // The factory cannot settle while a registered agent still owns teardown.
+    const joined = this.lifetime.hold()
     this.liveAgents.add(dispose)
-    return () => { this.liveAgents.delete(dispose) }
+    return () => { this.liveAgents.delete(dispose); joined() }
   }
 
   /** Join one public create/resume continuation; factory dispose awaits its settlement. */
-  trackWrapper(job: Promise<unknown>): void {
+  trackWrapper<T>(start: () => Promise<T>): Promise<T> {
+    const job = this.lifetime.track(start)
     const settled = job.then(() => undefined, () => undefined)
     this.pendingWrappers.add(settled)
     const forget = () => { this.pendingWrappers.delete(settled) }
     void settled.then(forget, forget)
+    return job
   }
 
-  async dispose(): Promise<void> {
-    this.accepting = false
-    this.teardown.abort(new Error('agent loop is not active'))
-    const settlements = await Promise.allSettled([
-      ...[...this.liveAgents].map(dispose => dispose()),
-      ...this.pendingWrappers,
-    ])
-    const failures: unknown[] = []
-    for (const result of settlements) {
-      if (result.status === 'rejected') failures.push(result.reason)
-    }
-    throwCollectedFailures(failures, 'agent loop disposal failed')
+  dispose(): Promise<void> {
+    let settlements: Promise<PromiseSettledResult<void>[]>
+    return this.lifetime.close(async () => {
+      const failures: unknown[] = []
+      for (const result of await settlements) {
+        if (result.status === 'rejected') failures.push(result.reason)
+      }
+      throwCollectedFailures(failures, 'agent loop disposal failed')
+    }, () => {
+      this.accepting = false
+      this.teardown.abort(new Error('agent loop is not active'))
+      // Start teardown before joining the lifetime holds released by teardown itself.
+      settlements = Promise.allSettled([
+        ...[...this.liveAgents].map(dispose => dispose()),
+        ...this.pendingWrappers,
+      ])
+    })
   }
 }
 
@@ -179,6 +191,7 @@ const profileConfig = z.object({
 
 /** Concrete agent driver service that registers its creation factory on `ctx.agents`. */
 export class AgentLoop extends Service {
+  private readonly startupLanes = new DshStoreLanes()
   static inject = ['agents', 'sessions', 'llm', 'tools', 'systemPrompt', 'sessionProjections', 'sessionData']
 
   /** Runtime schema for the parallel-call budget and the deprecated startup configuration. */
@@ -253,26 +266,18 @@ export class AgentLoop extends Service {
     let machine: ReactLoopAgent | undefined
     let detachSession: (() => void) | undefined
     let detachAgent: (() => void) | undefined
-    let disposing: Promise<void> | undefined
-    let publication: ReturnType<typeof Promise.withResolvers<void>> | undefined
+    const lifetime = new DshLifetime()
     let ready = false
     const machineReady = Promise.withResolvers<void>()
     // Reverse teardown, memoized so every racing owner awaits one quiescence:
     // stop the machine, unwind the scope, drain and close the session's write
     // path, leave the registries, release bookkeeping.
-    const teardown = (): Promise<void> => (disposing ??= (async () => {
-      abort.abort(new Error(this.ownership.isActive()
-        ? `agent "${id}" lifecycle disposed`
-        : 'agent loop is not active'))
-      callerSignal?.removeEventListener('abort', onCallerAbort)
-      this.ownership.signal.removeEventListener('abort', onFactoryTeardown)
+    const teardown = (): Promise<void> => lifetime.close(async () => {
       // Teardown failures are collected, never swallowed: registry, scope,
       // and ownership cleanup always run to quiescence, then the memoized
       // disposal rejects with what failed so every racing owner observes it.
       const failures: unknown[] = []
       try {
-        // Creation listeners retain the session and scope through their awaits.
-        if (publication !== undefined) await publication.promise
         // Disposal IS a disposed-cause cancel followed by quiescence. New work
         // sent after this point is the sender's bug — the registries are about
         // to drop the agent, so nothing should still hold it.
@@ -309,10 +314,16 @@ export class AgentLoop extends Service {
         detachAgent?.()
         detachSession?.()
       } finally {
-        untrack()
+        untrack?.()
       }
       throwCollectedFailures(failures, `agent "${id}" disposal failed`)
-    })())
+    }, () => {
+      abort.abort(new Error(this.ownership.isActive()
+        ? `agent "${id}" lifecycle disposed`
+        : 'agent loop is not active'))
+      callerSignal?.removeEventListener('abort', onCallerAbort)
+      this.ownership.signal.removeEventListener('abort', onFactoryTeardown)
+    })
     let unfollowScope: (() => Promise<void> | void) | undefined
     let unfollowOwner: () => Promise<void> | void
     const dispose = async (): Promise<void> => {
@@ -322,7 +333,7 @@ export class AgentLoop extends Service {
         await Promise.all([unfollowOwner(), unfollowScope?.()])
       }
     }
-    const untrack = this.ownership.track(dispose)
+    let untrack: (() => void) | undefined
     try {
       assertAgentOptions(agentOptions)
       ownerCtx.fiber.assertActive()
@@ -334,6 +345,7 @@ export class AgentLoop extends Service {
           ? callerSignal.reason
           : new Error(`agent "${id}" creation aborted`, { cause: callerSignal.reason })
       }
+      untrack = this.ownership.track(dispose)
       const lastTurn = loopCtx.agents.turnBoundaryOf(session).lastTurn
       const projections = {
         modelSelection: this.modelProjectionHandle.readerFor(session),
@@ -365,7 +377,7 @@ export class AgentLoop extends Service {
       }, `agentLoop.lifecycle(${id})`)
     } catch (error: unknown) {
       machineReady.resolve()
-      untrack()
+      untrack?.()
       callerSignal?.removeEventListener('abort', onCallerAbort)
       this.ownership.signal.removeEventListener('abort', onFactoryTeardown)
       await data.close().catch((_closeError: unknown) => {
@@ -388,27 +400,29 @@ export class AgentLoop extends Service {
       const agent = machine
       assertLive()
 
-      return await agent.runMaintenance(async () => {
-        publication = Promise.withResolvers<void>()
+      return await agent.runMaintenance(() => lifetime.track(async () => {
+        const startup = new DshStartupBarrier('publish')
+        const step = (checkpoint: Parameters<DshStartupBarrier['advance']>[0]) =>
+          startup.advance(checkpoint, !abort.signal.aborted, assertLive)
         try {
-          assertLive()
-          await this.appendUnstoredSuffix(data)
-          assertLive()
+          step('seed')
+          await this.startupLanes.checkpoint(id, () => this.appendUnstoredSuffix(data))
+          step('session')
           detachSession = agent.ctx.sessions.enter(session)
           agent.ctx.sessions.announce(session)
           assertLive()
           // Writes are open after announce; a fresh Session holds no interrupted claim.
           agent.inbox.restoreInterrupted()
-          assertLive()
+          step('setup')
           const setupCommit = await raceAbort(setup?.(agent.ctx, agent), abort.signal, id)
-          assertLive()
+          step('apply')
           setupCommit?.commit()
-          assertLive()
+          step('publish')
           // The mounted backend routes announced live events into the active
           // write handle by session id; the loop only owns the handle itself.
           detachAgent = loopCtx.agents.enter(agent)
           await loopCtx.agents.announce(agent, source, abort.signal)
-          assertLive()
+          step('ready')
           ready = true
           callerSignal?.removeEventListener('abort', onCallerAbort)
           return { agent, dispose }
@@ -416,11 +430,8 @@ export class AgentLoop extends Service {
           // Failed initialization must not release queued input into a new turn.
           agent.cancel({ kind: 'disposed' }, { keepInbox: true })
           throw error
-        } finally {
-          publication.resolve()
-          publication = undefined
         }
-      })
+      }))
     } catch (error: unknown) {
       await dispose().catch((_disposeError: unknown) => {
         // Initialization failure remains primary after cleanup reaches quiescence.
@@ -478,7 +489,7 @@ export class AgentLoop extends Service {
   private async createAgent(ownerCtx: Context, options: CreateAgentOptions): Promise<AgentHandle> {
     const sessionId = options.sessionId
     const meta = options.meta === undefined ? undefined : { ...options.meta }
-    const published = (async () => {
+    return this.ownership.trackWrapper(async () => {
       // raceAbortCall closes data that finishes creating after cancellation.
       const data = options.signal === undefined
         ? await this.createStoredSession(sessionId, meta, options)
@@ -506,9 +517,7 @@ export class AgentLoop extends Service {
         signal: options.signal,
         source: 'startup',
       })
-    })()
-    this.ownership.trackWrapper(published)
-    return published
+    })
   }
 
   /**
@@ -519,7 +528,7 @@ export class AgentLoop extends Service {
    * @returns the published handle.
    */
   private async createFromData(ownerCtx: Context, data: SessionData, options: CreateAgentFromDataOptions): Promise<AgentHandle> {
-    const published = (async () => {
+    return this.ownership.trackWrapper(async () => {
       let session: Session
       /* jscpd:ignore-start -- Each creation entry closes the data it acquired and hands it to initializeAgent inline. */
       try {
@@ -540,9 +549,7 @@ export class AgentLoop extends Service {
         source: options.mode === 'create' ? 'startup' : 'resume',
       })
       /* jscpd:ignore-end */
-    })()
-    this.ownership.trackWrapper(published)
-    return published
+    })
   }
 
   /**
@@ -565,7 +572,7 @@ export class AgentLoop extends Service {
     options: ResumeAgentOptions,
   ): Promise<AgentHandle> {
     const id = options.resumeSessionId
-    const published = (async () => {
+    return this.ownership.trackWrapper(async () => {
       // The open and read may outlive their owner: race them against caller
       // cancellation, owner-fiber unload, and factory teardown so a
       // never-settling backend cannot pin the identity.
@@ -578,12 +585,21 @@ export class AgentLoop extends Service {
         ownerAbort.signal,
         this.ownership.signal,
       ])
+      const startup = new DshStartupBarrier('resume')
+      const rejectAbort = (signal: AbortSignal): never => {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new Error(`agent "${id}" creation aborted`, { cause: signal.reason })
+      }
+      const step = (checkpoint: Parameters<DshStartupBarrier['advance']>[0]) =>
+        startup.advance(checkpoint, !fused.aborted, () => rejectAbort(fused))
       let data: SessionData | undefined
       let preparation: SessionPreparation | undefined
       try {
         try {
           // Taking write ownership FIRST excludes a concurrent resume of the
           // same id (in this process, a live agent's handle holds the claim).
+          step('open')
           data = await raceAbortCall(
             () => this.runtime.ctx.sessionData.open(id, { mode: 'write', signal: fused }),
             fused,
@@ -593,13 +609,18 @@ export class AgentLoop extends Service {
           // Reading the stored log, closing an interrupted final turn, and
           // storing the closers happen in SessionDataService.open (persisted
           // implementation: @deepseek-ai/dsh-session-data-persisted).
+          step('read')
           preparation = SessionPreparation.create(this.runtime.ctx.sessions.prepare(data, { mode: 'restore' }))
+          step('repair')
           await this.appendUnstoredSuffix(data)
+          step('checkpoint')
         } finally {
           await unfollowOwner()
         }
         ownerCtx.fiber.assertActive()
         if (!this.ownership.isActive()) throw new Error('agent loop is not active')
+        // Releasing the temporary observer aborts its own signal. Transfer checks the actual owners.
+        startup.advance('transfer', options.signal?.aborted !== true, () => rejectAbort(options.signal ?? fused))
         const owned = data
         data = undefined // initializeAgent owns the data through rollback and teardown.
         return await this.initializeAgent(ownerCtx, {
@@ -614,9 +635,7 @@ export class AgentLoop extends Service {
         preparation?.[Symbol.dispose]()
         await data?.close().catch(() => {})
       }
-    })()
-    this.ownership.trackWrapper(published)
-    return published
+    })
   }
 }
 

@@ -1,10 +1,10 @@
+import { DshCompletionDrain, planDshPtcDeadline, resolveDshPtcDeadline, dshPtcRetains } from '@deepseek-ai/cordis'
 /** Select program syntax and own temporary or retained Node processes. */
 import { stripTypeScriptTypes } from 'node:module'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { PtcRuntimeError, type PtcProgramFormat, type PtcRunRequest, type PtcRunResult, type PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { clampTimeout } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedConfig } from './config.ts'
 import { validateBindings } from './bindings.ts'
 import type { PolicyProcesses } from './policy-processes.ts'
@@ -61,10 +61,14 @@ class NodeExecution {
 
   /** Stop every owned process, retaining failed cleanup for a later retry. */
   async dispose(): Promise<void> {
-    const results = await Promise.allSettled([...this.workers].map(async (worker) => {
+    // Each owned worker acknowledges cleanup before the provider can seal.
+    const drain = new DshCompletionDrain()
+    const settled = Promise.allSettled([...this.workers].map(worker => drain.run(async () => {
       await worker.dispose()
       this.workers.delete(worker)
-    }))
+    })))
+    await drain.drain()
+    const results = await settled
     const failed = results.find(result => result.status === 'rejected')
     if (failed?.status === 'rejected') throw failed.reason
   }
@@ -78,7 +82,7 @@ class NodeExecution {
     const sandboxPolicy = request.sandboxPolicy ?? this.ctx.sandboxPolicy.resolve()
     const cwd = request.cwd ?? sandboxPolicy.workspaceRoot
     if (!isAbsolute(cwd)) throw new PtcRuntimeError(`${this.mode.retainsState ? 'persistent PTC' : 'ptc-runtime-node'}: cwd must be absolute`, 'PTC_RUNTIME_INVALID_ARGUMENT')
-    return { ...request, sandboxPolicy, cwd, timeoutMs: request.timeoutMs === null ? null : clampTimeout(request.timeoutMs, this.config.timeoutMs, this.config.maxTimeoutMs, this.mode.retainsState ? 'persistent PTC timeoutMs' : 'ptc-runtime-node: timeoutMs') }
+    return { ...request, sandboxPolicy, cwd, timeoutMs: request.timeoutMs === null ? null : resolveDshPtcDeadline(request.timeoutMs, this.config.timeoutMs, this.config.maxTimeoutMs, this.mode.retainsState ? 'persistent PTC timeoutMs' : 'ptc-runtime-node: timeoutMs') }
   }
 
   /**
@@ -87,11 +91,11 @@ class NodeExecution {
    * @param initialization - Type-erased source for new environments, or undefined when none is registered.
    * @returns Captured logs, JSON completion, or a structured execution failure.
    */
-  async run(spec: PtcRunSpec, initialization: string | undefined): Promise<PtcRunResult> {
+  async run(spec: PtcRunSpec, initialization: string | undefined, canStart: () => boolean): Promise<PtcRunResult> {
     if (spec.sandboxPolicy === undefined) throw new PtcRuntimeError('ptc-runtime-node: run requires a resolved sandbox policy', 'PTC_RUNTIME_INVALID_ARGUMENT')
-    if (!isAbsolute(spec.cwd) || (spec.timeoutMs !== null && (!Number.isFinite(spec.timeoutMs) || spec.timeoutMs <= 0 || spec.timeoutMs > this.config.maxTimeoutMs))) throw new PtcRuntimeError('ptc-runtime-node: run requires resolved cwd and timeout', 'PTC_RUNTIME_INVALID_ARGUMENT')
+    if (!isAbsolute(spec.cwd) || planDshPtcDeadline(spec.timeoutMs, this.config.maxTimeoutMs, false) === undefined) throw new PtcRuntimeError('ptc-runtime-node: run requires resolved cwd and timeout', 'PTC_RUNTIME_INVALID_ARGUMENT')
     const bindings = validateBindings(spec, this.mode.format)
-    const owner = this.mode.retainsState ? spec.stateOwner : undefined
+    const owner = dshPtcRetains(this.mode.retainsState, spec.stateOwner !== undefined) ? spec.stateOwner : undefined
     let worker = owner === undefined ? undefined : this.owners.get(owner)
     worker?.assertIdle()
     if (worker && !worker.closed) {
@@ -115,7 +119,7 @@ class NodeExecution {
       this.workers.add(worker)
       if (owner !== undefined) this.owners.set(owner, worker)
     }
-    try { return await worker.run(spec, bindings) } finally {
+    try { return await worker.run(spec, bindings, canStart) } finally {
       if (worker.cleanupComplete) this.workers.delete(worker)
     }
   }
@@ -129,7 +133,7 @@ class NodeExecution {
     const worker = this.owners.get(owner)
     if (!worker) return
     await worker.dispose()
-    if (this.owners.get(owner) === worker) this.owners.delete(owner)
+    if (worker.canDetach(this.owners.get(owner) === worker)) this.owners.delete(owner)
     this.workers.delete(worker)
   }
 }

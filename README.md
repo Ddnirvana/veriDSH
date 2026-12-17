@@ -1,3 +1,61 @@
+<h1 align="center">veriDSH</h1>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/hero-evolution-dark.png">
+    <img src="docs/assets/brand/hero-evolution-light.png" width="100%" alt="DSH + vHarness = veriDSH. A blue whale takes on winged armour and a glowing sword.">
+  </picture>
+</p>
+
+<p align="center"><strong>DeepSeek Harness with a formally verified control kernel.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/deepseek-ai/deepseek-harness/tree/3c8592f5417a5cb74e52832ac656260f3a3b58ee"><img alt="Upstream dsh-v0.3.0-rc.2" src="https://img.shields.io/badge/upstream-dsh--v0.3.0--rc.2-1462E8"></a>
+  <a href="docs/sedsh/ARCHITECTURE.md"><img alt="Verified kernel · Verus 0-Axiom Wasm" src="https://img.shields.io/badge/Verus-0--Axiom%20Wasm-007D86"></a>
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-244575"></a>
+  <a href="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml"><img alt="veriDSH build" src="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml/badge.svg?branch=veriDSH"></a>
+</p>
+
+## Why veriDSH?
+
+You hit **Ctrl-C** halfway through a batch of tool calls. One file has already changed. Another call is waiting for permission. You give the agent new instructions. What happens when the old permission callback finally returns?
+
+**veriDSH rejects the late approval.** It keeps the completed result and records a cancellation marker for the unfinished call. The next prompt contains both outcomes, so the model can see which work remains.
+
+You keep the DeepSeek Harness terminal, Web UI, providers and plugins. Inside the same process, **vHarness** runs as [WebAssembly](vendor/vharness-dist/sdk/dsh/wasm-manifest.json) and enforces three rules.
+
+- **Keep the conversation intact.** Each tool call stays paired with its result or a cancellation marker. Steering waits for the batch to close. Recovery fences off unfinished work.
+- **Run only what you approved.** A single-use permission binds the live turn to the approved arguments. Managed file tools check workspace paths and compare the original file before publishing an edit.
+- **Reload without crossing generations.** The kernel rejects dependency cycles and tracks cleanup. A timed-out disposer leaves its resource quarantined.
+
+## Run veriDSH
+
+This fork tracks [DeepSeek Harness RC.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2). Use the `veriDSH` branch for the verified edition. The `master` branch carries stock upstream code.
+
+**Build from source.** Use Node.js 24.22.3, pnpm 11.28.5 and the [native build prerequisites](docs/development.md). The checkout includes a prebuilt WebAssembly kernel, compiled JavaScript adapters and type declarations. No additional checkout, Rust or Verus installation is required.
+
+```sh
+git clone --branch veriDSH https://github.com/vharness/veriDSH.git
+cd veriDSH
+pnpm install --frozen-lockfile && pnpm build
+pnpm dsh tui
+```
+
+For the browser, use `pnpm dsh web`. To check the kernel before starting a session, run either command from the checkout.
+
+```sh
+node apps/cli/lib/bin.js --vh-status
+node apps/cli/lib/bin.js --vh-verify
+```
+
+[Architecture](docs/sedsh/ARCHITECTURE.md) · [Security differences](docs/SECURITY_DIFFERENCES.md) · [Maintainer guide](docs/UPSTREAM_SYNC.md) · [Mascot gallery](docs/assets/brand/GALLERY.md)
+
+> **Built on DeepSeek Harness.** Thank you to the DeepSeek-AI team and every [upstream contributor](https://github.com/deepseek-ai/deepseek-harness/graphs/contributors) for the open-source foundation of this independent, security-hardened fork.
+
+---
+
+> The original [DeepSeek Harness README](https://github.com/deepseek-ai/deepseek-harness/blob/3c8592f5417a5cb74e52832ac656260f3a3b58ee/README.md) follows unchanged. Its npm and clone commands install upstream DSH. Use the [veriDSH instructions above](#run-veridsh) for this edition.
+
 # DeepSeek Harness
 
 English | [中文](README.zh.md)

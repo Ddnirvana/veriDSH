@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+<title>vHarness</title>
+<path fill="#F3FAFF" fill-rule="evenodd" d="M2 8L21 19L25 32L12 25ZM9 28L23 35L20 42ZM62 8L43 19L39 32L52 25ZM55 28L41 35L44 42Z"/>
+<path fill="#F3FAFF" fill-rule="evenodd" d="M20 6L29 13L32 5L35 13L44 6L38 24H26Z"/>
+<path fill="#F3FAFF" fill-rule="evenodd" d="M26 26H38L35 32H29ZM22 37L32 51L42 37L39 51L32 60L25 51Z"/>
+<path fill="#F3FAFF" fill-rule="evenodd" d="M32 34L37 40L32 47L27 40Z"/>
+</svg>

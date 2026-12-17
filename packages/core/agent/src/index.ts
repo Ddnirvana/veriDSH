@@ -1,3 +1,4 @@
+import { DshAgentRegistrations, type AgentLease, type DetachIntent } from '@deepseek-ai/cordis'
 /**
  * Agent service: live registry, factory delegation, and process-local
  * initiator scope. Concrete creation and driving belong to the loop.
@@ -259,9 +260,7 @@ interface AgentEntry {
   readonly id: SessionId
   readonly agent: Agent
   readonly carrier: Scoped<Agent>
-  announced: boolean
-  announcing: boolean
-  detachRequested: boolean
+  readonly lease: AgentLease
 }
 
 /** One tracked boundary plus its inherited nesting chain. */
@@ -292,6 +291,7 @@ export class AgentRegistry extends Service {
 
   private turnBoundaryProjectionHandle!: ProjectionHandle<TurnBoundaryProjection>
   private store = new Map<SessionId, AgentEntry>()
+  private readonly registrations = new DshAgentRegistrations()
   private factory: FactorySlot | undefined
   private readonly initiators = new AsyncLocalStorage<Agent | undefined>()
   private readonly initiatorRuns = new AsyncLocalStorage<InitiatorRun>()
@@ -541,54 +541,18 @@ export class AgentRegistry extends Service {
    */
   enter(agent: Agent): () => void {
     const id = agent.id
-    if (id !== agent.session.id) {
-      throw new Error(`agent id "${id}" does not match session id "${agent.session.id}"`)
-    }
     const carrier = scopeTarget(agent, agent)
-    // This is the authoritative collision boundary. Concurrent create/resume
-    // operations may both prepare, but only one exact entry can publish.
-    if (this.store.has(id)) throw new Error(`agent "${id}" is already registered`)
-    const entry: AgentEntry = {
-      id,
-      agent,
-      carrier,
-      announced: false,
-      announcing: false,
-      detachRequested: false,
-    }
+    const lease = this.registrations.enter(id, agent.session.id)
+    const entry: AgentEntry = { id, agent, carrier, lease }
     this.store.set(id, entry)
-    let entered = true
-    const detach = (): void => {
-      if (!entered) return
-      entered = false
-      // Every callback reached by this creation dispatch must observe the same
-      // live entry, and disposal must follow creation. A listener may own
-      // the advanced detach capability, so make that ordering structural:
-      // visibility and the paired disposal are deferred until announce()'s
-      // serial dispatch has settled.
-      if (entry.announcing) {
-        entry.detachRequested = true
-        return
-      }
-      this.detachEntered(entry)
-    }
-    return detach
+    return () => this.detachRegistered(entry, this.registrations.detach(lease))
   }
 
-  /** Remove one exact entered agent and emit its paired disposal when announced. */
-  private detachEntered(entry: AgentEntry): void {
-    entry.detachRequested = false
-    // A stale capability can never delete a later same-id lifecycle. The
-    // captured entry identity is the final boundary.
-    /* v8 ignore next -- enter() rejects replacement while this single-shot detach capability is live. */
-    if (this.store.get(entry.id) !== entry) return
+  private detachRegistered(entry: AgentEntry, intent: DetachIntent): void {
+    // The creation dispatch keeps its carrier until the checked finish reply.
+    if (intent === 'keep' || this.store.get(entry.id) !== entry) return
     this.store.delete(entry.id)
-    // An insertion rolled back before announce was never externally created,
-    // so emitting disposed would invent an impossible lifecycle edge. Marking
-    // happens before the created emit: if a later created listener throws,
-    // earlier listeners may already have observed it and must see disposal.
-    if (!entry.announced) return
-    this.emitDisposed(entry)
+    if (intent === 'notify') this.emitDisposed(entry)
   }
 
   /** Emit the paired disposal edge through the entry's stable carrier. */
@@ -621,13 +585,7 @@ export class AgentRegistry extends Service {
     if (entry === undefined || entry.agent !== agent) {
       throw new Error(`agent "${agent.id}" is not live in this registry`)
     }
-    if (entry.announced || entry.announcing) {
-      throw new Error(`agent "${entry.id}" was already announced`)
-    }
-    // Mark before dispatch so a listener cannot recursively create a second
-    // lifecycle edge; detach still pairs a partially delivered first edge.
-    entry.announcing = true
-    entry.announced = true
+    this.registrations.announce(entry.lease)
     try {
       await this.ctx.serial(entry.carrier, 'agent/created', {
         agent: entry.agent,
@@ -635,8 +593,7 @@ export class AgentRegistry extends Service {
         ...signal === undefined ? {} : { signal },
       })
     } finally {
-      entry.announcing = false
-      if (entry.detachRequested) this.detachEntered(entry)
+      this.detachRegistered(entry, this.registrations.finish(entry.lease))
     }
   }
 

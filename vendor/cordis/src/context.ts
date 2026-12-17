@@ -1,3 +1,4 @@
+import {registerRealm} from "./verified/profile-scope.ts"
 import type { Dict } from '@deepseek-ai/cosmokit'
 import { EventsService } from './events.ts'
 import { LoggerService } from './logger.ts'
@@ -126,6 +127,7 @@ export class Context {
   isolate(name: string, label?: symbol) {
     const shadow = Object.create(this[symbols.isolate])
     shadow[name] = label ?? Symbol(name)
+    registerRealm(this,name,shadow[name])
     return this.extend({ [symbols.isolate]: shadow })
   }
 

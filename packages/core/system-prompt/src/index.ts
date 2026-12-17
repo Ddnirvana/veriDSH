@@ -1,3 +1,4 @@
+import { projectDshPromptContexts, selectDshCompleteSection, dshConfiguredToolOrder, dshOrderToolDeclarations, dshSectionRows, dshVerifySectionOrder } from '@deepseek-ai/cordis'
 /**
  * Registry for ordered system sections, dynamic context, tool schemas, and prompt variables.
  *
@@ -265,16 +266,7 @@ export const TOOL_ORDER_REST = '<unlisted-tools>'
  * Registered names are checked later because plugins have not loaded yet.
  */
 function validateToolOrder(toolOrder: string[] | undefined): string[] | undefined {
-  if (toolOrder === undefined) return undefined
-  const seen = new Set<string>()
-  for (const name of toolOrder) {
-    if (seen.has(name)) throw new Error(`toolOrder lists "${name}" more than once`)
-    seen.add(name)
-  }
-  if (!seen.has(TOOL_ORDER_REST)) {
-    throw new Error(`toolOrder must contain the "${TOOL_ORDER_REST}" rest entry (where unlisted tools are inserted)`)
-  }
-  return toolOrder
+  return dshConfiguredToolOrder(toolOrder, TOOL_ORDER_REST)
 }
 
 /**
@@ -283,19 +275,7 @@ function validateToolOrder(toolOrder: string[] | undefined): string[] | undefine
  * names may be absent.
  */
 function orderTools(tools: ToolSchema[], toolOrder: string[] | undefined, knownNames: ReadonlySet<string>): ToolSchema[] {
-  const reserved = tools.find(tool => tool.name === TOOL_ORDER_REST)
-  if (reserved !== undefined) {
-    throw new Error(`tool provider returned reserved tool name "${TOOL_ORDER_REST}" (reserved for toolOrder's rest entry)`)
-  }
-  if (toolOrder === undefined) return tools.sort(compareToolNames)
-  const unknown = toolOrder.filter(name => name !== TOOL_ORDER_REST && !knownNames.has(name))
-  if (unknown.length > 0) {
-    throw new Error(`toolOrder lists unregistered tool${unknown.length > 1 ? 's' : ''} ${unknown.map(name => `"${name}"`).join(', ')}; known tools: ${[...knownNames].sort().join(', ') || '(none)'}`)
-  }
-  const listed = new Set(toolOrder)
-  const rest = tools.filter(tool => !listed.has(tool.name)).sort(compareToolNames)
-  return toolOrder.flatMap(name =>
-    name === TOOL_ORDER_REST ? rest : tools.filter(tool => tool.name === name))
+  return dshOrderToolDeclarations(tools, toolOrder, knownNames, TOOL_ORDER_REST, compareToolNames)
 }
 
 /** Code-unit name comparison — locale-independent, so the order is identical on every machine. */
@@ -667,10 +647,9 @@ export class SystemPrompt extends Service {
       || this.layers.chainLayers(context.scope).some(layer => !layer.runtimeContextSuppressors.isEmpty())
     const required = new Map([...providers].filter(([, entry]) => entry.required === true))
     const contexts: AssembledContext[] = []
-    for (const accepted of assembly.contexts) {
+    for (const accepted of projectDshPromptContexts(assembly.contexts, suppressed, entry => providers.get(entry.name)?.required === true)) {
       const provider = providers.get(accepted.name)
       required.delete(accepted.name)
-      if (suppressed && provider?.required !== true) continue
       contexts.push(provider === undefined ? accepted : resolveContext(provider, context))
     }
     for (const provider of required.values()) {
@@ -775,22 +754,20 @@ export class SystemPrompt extends Service {
       const acceptedKnownNames = result.knownNames ?? schemas.map(tool => tool.name)
       for (const name of acceptedKnownNames) knownNames.add(name)
     }
-
-    const sectionDefinitions = [...sectionByName.values()].sort(comparePromptSections)
-    const completeSections = sectionDefinitions.filter(section => section.complete === true)
-    if (completeSections.length > 1) {
-      throw new Error(`multiple complete prompt sections are active: ${completeSections.map(section => JSON.stringify(section.name)).join(', ')}`)
-    }
+    const sectionDefinitions = dshVerifySectionOrder([...sectionByName.values()].sort(comparePromptSections))
+    // Select the complete section before invoking any section provider.
+    // The accepted copy survives presentation hooks on this request.
+    const completeIndex = selectDshCompleteSection(sectionDefinitions)
     const sections: AssembledSection[] = []
     let completeSection: AssembledSection | undefined
-    for (const section of sectionDefinitions) {
+    for (const { section, complete } of dshSectionRows(sectionDefinitions, completeIndex)) {
       const text = typeof section.text === 'function' ? section.text(context) : section.text
       const assembled: AssembledSection = { name: section.name, order: section.order, text }
       if (section.interpolate !== undefined) assembled.interpolate = section.interpolate
       if (section.replacement !== undefined) assembled.replacement = section.replacement
       if (section.retire !== undefined) assembled.retire = section.retire
       if (section.complete !== undefined) assembled.complete = section.complete
-      if (section.complete === true) completeSection = { ...assembled }
+      if (complete) completeSection = { ...assembled }
       sections.push(assembled)
     }
     const tools = orderTools(collected, this.toolOrder, knownNames)

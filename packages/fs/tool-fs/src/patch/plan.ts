@@ -1,5 +1,6 @@
 /** Patch parsing and target identity shared by preflight and sequential commits. */
-import type { Context } from '@deepseek-ai/cordis'
+import { mutationTarget } from '../session-cwd.ts'
+import { DshPathRefusal, type Context } from '@deepseek-ai/cordis'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { FsTarget, FsTargetKey, FsVersion, FsWriteIntent } from '@deepseek-ai/dsh-fs'
 import { parsePatch } from '@deepseek-ai/dsh-fs-patch'
@@ -20,18 +21,28 @@ import type { PatchExecutionRequest, PatchFailure, PatchOperationRecord, PatchPl
  * @returns resolved operations sharing one target per canonical key, plus resolution refusals.
  */
 export async function planPatch(
+  ctx: Context, exec: ToolExecution,
   files: CallFiles, sandbox: FsSandboxController, request: PatchExecutionRequest,
 ): Promise<PatchPlan> {
   const parsed = parsePatch(request.patch)
   const targets = new Map<FsTargetKey, FsTarget>()
-  const resolve = async (path: string): Promise<FsTarget> => {
-    const target = await files.fs.resolve(path, files.resolveOptions)
+  const denied = new Map<number, FsError>()
+  const resolve = async (path: string, index: number): Promise<FsTarget> => {
+    let target: FsTarget
+    try {
+      target = await mutationTarget(ctx, files, exec, path, 'apply_patch')
+    } catch (error) {
+      if (!(error instanceof DshPathRefusal)) throw error
+      // Preserve ordered patch failure reporting without reading the denied file.
+      denied.set(index, new FsError(error.message, request.policy ? 'FS_SANDBOX_DENIED' : 'FS_PERMISSION_DENIED'))
+      return files.fs.resolve(path, files.resolveOptions)
+    }
     const prior = targets.get(target.targetKey)
     if (prior) return prior
     targets.set(target.targetKey, target)
     return target
   }
-  const result: PatchPlan = { operations: [], refusals: [] }
+  const result: PatchPlan = { operations: [], refusals: [], denied }
   for (const [index, operation] of parsed.entries()) {
     const moveTo = operation.kind === 'update' ? operation.moveTo : undefined
     const record: PatchOperationRecord = {
@@ -40,7 +51,7 @@ export async function planPatch(
     }
     let failurePath = operation.path
     try {
-      const target = await resolve(operation.path)
+      const target = await resolve(operation.path, index)
       record.path = target.displayPath
       const base = { target, rawPath: operation.path, record }
       switch (operation.kind) {
@@ -50,7 +61,7 @@ export async function planPatch(
           if (operation.moveTo === undefined) result.operations.push({ ...base, kind: 'update', hunks: operation.hunks })
           else {
             failurePath = operation.moveTo
-            const destination = await resolve(operation.moveTo)
+            const destination = await resolve(operation.moveTo, index)
             record.destination = destination.displayPath
             result.operations.push({ ...base, kind: 'move', destination, hunks: operation.hunks })
           }

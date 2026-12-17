@@ -18,6 +18,10 @@
     "website"
   ],
   "scripts": {
+    "vh:verify": "node scripts/sedsh/prepare.mjs",
+    "vh:smoke": "node scripts/sedsh/smoke.mjs",
+    "vh:pack-release": "pnpm vh:smoke && node scripts/sedsh/pack.mjs",
+    "vh:prepare": "node scripts/sedsh/prepare.mjs",
     "prepare:primary-runtime": "tsx scripts/primary-runtime/prepare.ts",
     "build": "tsx scripts/build.ts --stage-dsh-docs",
     "build:artifacts": "tsx scripts/build.ts --scope artifacts",
@@ -62,6 +66,7 @@
     "lint:fix": "tsx scripts/compile-referenced-projects.ts host-contracts && npm run lint:fix:contracts-ready",
     "lint:fix:contracts-ready": "tsx scripts/run-oxlint.ts --config .oxlintrc.staged.json packages/typert/generator/tests/fixtures/type-model --fix && tsx scripts/run-oxlint.ts . --fix",
     "duplication": "jscpd --config .jscpd.json packages scripts",
+    "pretest": "node scripts/sedsh/prepare.mjs",
     "test": "pnpm run build:native-system && vitest run",
     "test:coverage": "pnpm run build:native-system && vitest run --coverage",
     "build:native-system": "tsx native/system/scripts/build.ts --host-addon-only",

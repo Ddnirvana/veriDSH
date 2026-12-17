@@ -1,3 +1,4 @@
+import { dshApprovalQuestion, dshApprovalDispatch, dshApprovalAnswer } from '@deepseek-ai/cordis'
 /**
  * Service Definition for the approval capability seam, covering requests, cancellation, audit, and per-session policy. Missing
  * answerers fail closed; grants apply only to the requested action.
@@ -52,9 +53,6 @@ import type { ApprovalOutcome, ApprovalRequestEvent } from './types.ts'
 
 export { ApprovalRequestId } from './types.ts'
 export type { ApprovalOutcome } from './types.ts'
-
-/** Every {@link ApprovalOutcome}, for runtime normalization of answerer returns. */
-const OUTCOMES: readonly ApprovalOutcome[] = ['allowed-once', 'rejected', 'cancelled', 'unavailable']
 
 /**
  * A session's approval policy — what happens to an {@link ApprovalService}
@@ -241,8 +239,9 @@ export class ApprovalService extends Service {
    *   append commit point.
    */
   async request(req: ApprovalRequest): Promise<ApprovalOutcome> {
-    const session = req.agent.session
-    if (!this.approvalStateOf(session).turnOpen) {
+    const subject = req.agent
+    const session = subject.session
+    if (!dshApprovalQuestion(this.approvalStateOf(session))) {
       throw new Error(
         'approval.request() outside an open turn: the approval/asked + approval/decided audit pair '
         + 'must be turn-enclosed (a bare event between turns is crash-tail garbage on reload). '
@@ -256,7 +255,7 @@ export class ApprovalService extends Service {
       ...req.callId !== undefined ? { callId: req.callId } : {},
       ...req.reason !== undefined ? { reason: req.reason } : {},
     })
-    const outcome = await this.decide(req, session)
+    const outcome = await this.decide(req, session, subject)
     session.append('approval/decided', { id, outcome })
     return outcome
   }
@@ -291,28 +290,40 @@ export class ApprovalService extends Service {
    * @param session - the request agent's session used for policy lookup.
    * @returns the normalized closed outcome.
    */
-  private async decide(req: ApprovalRequest, session: Session): Promise<ApprovalOutcome> {
+  private async decide(req: ApprovalRequest, session: Session, subject: ApprovalRequest['agent']): Promise<ApprovalOutcome> {
     const signal = req.signal
-    if (signal?.aborted) return 'cancelled'
+
     // The 'never' policy is decided HERE, before any dispatch: a listener
     // registered with `prepend: true` after this service mounts would sit
     // ahead of any gate LISTENER, so a listener-shaped gate cannot keep the
     // documented promise that 'never' rejects deterministically regardless
     // of registration order — only the service's own request path can.
-    if (this.effectivePolicy(session) === 'never') return 'rejected'
+    const route = dshApprovalDispatch(signal?.aborted === true,
+      signal?.aborted !== true && this.effectivePolicy(session) === 'never', req.agent === subject)
+    if (route === 1) return 'cancelled'
+    if (route === 2) return 'rejected'
+    if (route === 3) return 'unavailable'
     // Enter the promise chain BEFORE dispatching: a listener that throws
     // SYNCHRONOUSLY (before its first await) must land in the same rejection
     // path as an async one — `Promise.resolve(call())` would let it escape
     // the containment into the caller.
     const answer: Promise<ApprovalOutcome> = Promise.resolve().then(
-      () => this.ctx.waterfall(
-        scopeTarget(req.agent, req.agent), 'approval/request', req,
-        () => Promise.resolve<ApprovalOutcome>('unavailable'),
-      ),
+      () => {
+        // A callback must enter the same agent scope as the logged question.
+        const live = dshApprovalDispatch(signal?.aborted === true,
+          signal?.aborted !== true && this.effectivePolicy(session) === 'never', req.agent === subject)
+        if (live === 1) return 'cancelled' as const
+        if (live === 2) return 'rejected' as const
+        if (live !== 0) return 'unavailable' as const
+        return this.ctx.waterfall(
+          scopeTarget(subject, subject), 'approval/request', req,
+          () => Promise.resolve<ApprovalOutcome>('unavailable'),
+        )
+      },
     ).then(
       // Normalize a rogue (non-vocabulary) answerer return to the fail-closed
       // outcome instead of leaking it into callers' closed-union switches.
-      outcome => OUTCOMES.includes(outcome) ? outcome : 'unavailable',
+      dshApprovalAnswer,
       // A throwing answerer must fail the QUESTION closed, not the caller's
       // tool call open — the seam contains its callbacks.
       () => 'unavailable',

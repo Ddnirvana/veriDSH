@@ -1,3 +1,5 @@
+import { dshBundleAdmission, dshPackageSucceeded, dshPackageReplacement, dshRefreshPackageResolution, dshRemovePackage } from '@deepseek-ai/cordis'
+import { publishDshAfterLock } from '@deepseek-ai/cordis'
 /** Current-profile plugin and bundle management over shared dsh plugin operations. */
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -1125,7 +1127,7 @@ export class PluginManager extends TypertRemoteService {
           // So is a run that installed another package, version, or no bundle where the caller expects one.
           if (run.unmet !== undefined) throw new ManagementFailure(run.unmet)
           // A run this manager terminated is not a success, even when pnpm trapped the signal and exited 0.
-          if (run.exitCode === 0 && run.timedOut !== true) break
+          if (dshPackageSucceeded(run.exitCode, run.timedOut, stopped())) break
           /* v8 ignore next 2 -- runPnpm classifies every run it does not report as succeeded */
           if (run.kind === undefined) break
           // What the last failed run could not reach; a later run that succeeds leaves nothing to say.
@@ -1139,7 +1141,7 @@ export class PluginManager extends TypertRemoteService {
         /* v8 ignore next -- the plan is never empty, so a run always settled */
         if (run === undefined) throw new Error('no registry was asked')
         // A terminated run reports no usable exit status, so neither its files nor its bundle are trusted.
-        const succeeded = run.exitCode === 0 && run.timedOut !== true
+        const succeeded = dshPackageSucceeded(run.exitCode, run.timedOut, stopped())
         if (succeeded) delete result.failedAt
         if (!succeeded) {
           // pnpm-workspace.yaml is not restored, so the names it left undecided, or reported as blocked, are offered for approval.
@@ -1161,9 +1163,9 @@ export class PluginManager extends TypertRemoteService {
         name = target
         const dir = resolveBundleDir('dsh', name, this.profile.installAnchor, this.profile.dir)
         const manifest = bundleManifest(name, this.profile.dir, this.profile.installAnchor)
-        if (manifest?.dsh?.bundle === undefined) throw new ManagementFailure('not-bundle')
+        if (dshBundleAdmission(manifest?.dsh?.bundle !== undefined) === 0 || manifest?.dsh?.bundle === undefined) throw new ManagementFailure('not-bundle')
         const compatibility = evaluatePluginCompatibility(manifest, readProfileVersionExemptions(this.profile.dir))
-        if (compatibility !== undefined && !compatibility.exempted) throw new ManagementFailure('incompatible-version', [incompatiblePlugin(compatibility)])
+        if (compatibility !== undefined && dshBundleAdmission(true, true, compatibility.exempted) === 1) throw new ManagementFailure('incompatible-version', [incompatiblePlugin(compatibility)])
         for (const file of bundlePatchPaths(dir, manifest.dsh.bundle)) loadOverlayPatches('dsh', file)
         version = manifest.version
         this.installedFrom.set(name, used)
@@ -1181,7 +1183,7 @@ export class PluginManager extends TypertRemoteService {
       return this.configure(async () => {
         if (options?.enabled !== false) await this.selectBundle(name, true)
         // Without HMR the replaced package's plugins keep running until the restart the result already reports.
-        if (Object.hasOwn(before, name) && this.ownerContext.get('hmr') === undefined) return
+        if (dshPackageReplacement(Object.hasOwn(before, name), this.ownerContext.get('hmr') !== undefined) === 0) return
         // A selected bundle's own rows must start.
         const selected = bundleSelection(readProfileManifest('dsh', this.profile.dir)).includes(name)
         Object.assign(result, await this.publishAndReload(selected ? this.bundleRows(name).map(row => row.id) : []))
@@ -1228,14 +1230,15 @@ export class PluginManager extends TypertRemoteService {
     return this.change(async (result) => {
       const installed = await this.configure(async () => {
         const bundle = this.listing(new Set([name])).find(item => item.name === name)
-        if (bundle === undefined || !bundle.removable) throw new ManagementFailure('not-removable')
+        const removal = dshRemovePackage(bundle?.removable !== true, bundle?.enabled === true)
+        if (removal === 0 || bundle === undefined) throw new ManagementFailure('not-removable')
         if (this.ownerContext.get('hmr') === undefined && (this.profile.startedBundles.includes(name)
           || (bundle.error === undefined && this.bundleRows(name).some(row => [...this.ctx.loader.entries()]
             .some(entry => entry.options.id === row.id && entry.fiber !== undefined))))) {
           throw new ManagementFailure('stop-profile')
         }
         const contributions = bundle.error === undefined ? this.bundleRows(name) : []
-        if (bundle.enabled) {
+        if (removal === 2) {
           await this.selectBundle(name, false)
           Object.assign(result, await this.reload())
         }
@@ -1250,7 +1253,7 @@ export class PluginManager extends TypertRemoteService {
       // installed before this process started is removed with the registry an installation asks first.
       const registry = this.installedFrom.has(name) ? this.installedFrom.get(name) : this.configuredRegistries.registry
       result.packageResult = await this.runPnpm(['remove', name, ...typeof registry === 'string' ? [`--config.registry=${registry}`] : []])
-      if (result.packageResult.exitCode !== 0 || result.packageResult.timedOut === true) {
+      if (!dshPackageSucceeded(result.packageResult.exitCode, result.packageResult.timedOut)) {
         throw new Error(result.packageResult.output)
       }
       this.installedFrom.delete(name)
@@ -1298,6 +1301,8 @@ export class PluginManager extends TypertRemoteService {
     const argv = ['pnpm', ...args]
     const cwd = this.profile.dir
     const identity = requestId === undefined ? {} : { requestId }
+    // Package subprocess dispatch runs outside configuration ownership.
+    this.ownerContext.get('hmr')?.assertPackageOperationOutsideHmr?.()
     const task = runProfilePnpm({ ...this.profile, profile: this.profile.name }, args, {
       execution: 'service', ...this.profile.packageManager ?? { command: this.pnpmCommand },
       signal: signal === undefined ? this.abort.signal : AbortSignal.any([this.abort.signal, signal]),
@@ -1314,7 +1319,7 @@ export class PluginManager extends TypertRemoteService {
         ...identity, jobId, argv, cwd, stream: 'stdout', text: '', exitCode: signal?.aborted === true ? null : result.exitCode,
       })
       // A terminated run keeps its own kind even when pnpm trapped the signal and exited 0.
-      if (result.exitCode === 0 && result.timedOut !== true) return result
+      if (dshPackageSucceeded(result.exitCode, result.timedOut, signal?.aborted === true)) return result
       return {
         ...result,
         kind: classifyInstallFailure({ log: result.output, ...result.timedOut === true ? { timedOut: true } : {} }),
@@ -1399,11 +1404,14 @@ export class PluginManager extends TypertRemoteService {
    */
   private async refreshPackages(): Promise<void> {
     const selected = bundleSelection(readProfileManifest('dsh', this.profile.dir))
-    if (this.profile.startedBundles.some(name => !selected.includes(name))) return
+    const displacedRunning = this.profile.startedBundles.some(name => !selected.includes(name))
+    if (!dshRefreshPackageResolution(displacedRunning, true)) return
     try {
       const packages = this.ownerContext.get('pluginPackages')
       // A dropped mapping's bundle is not running: the guard above keeps the table while a deselected startup bundle runs.
-      if (packages?.resolution !== undefined) await packages.refresh()
+      if (dshRefreshPackageResolution(displacedRunning, packages?.resolution !== undefined) && packages) {
+        await packages.refresh()
+      }
     } catch (error) {
       if (!(error instanceof ResolutionRestartRequired)) throw error
     }
@@ -1442,6 +1450,8 @@ export class PluginManager extends TypertRemoteService {
     reason: PluginChange['reason'],
     identity?: Pick<PluginOperation, 'target' | 'version'>,
   ): Promise<ChangeResult> {
+    // Reject nested package work before acquiring the manifest lock.
+    this.ownerContext.get('hmr')?.assertPackageOperationOutsideHmr?.()
     const id = randomUUID() as PluginOperationId
     const target = identity === undefined ? this.operationTarget(reason, request.target) : identity.target
     const version = identity === undefined ? this.operationVersion(reason, reason === 'plugin' ? request.target : target) : identity.version
@@ -1452,32 +1462,33 @@ export class PluginManager extends TypertRemoteService {
     this.reportOperation({ ...facts, time: new Date().toISOString(), phase: 'started' })
     let settled: ChangeResult
     try {
-      settled = await withFileLock(join(this.profile.dir, 'package.json'), async () => {
-        if (this.abort.signal.aborted) {
-          throw new PluginManagerError('plugin-manager: the manager is disposed; retry after the Host reloads it', 'PLUGIN_MANAGER_UNAVAILABLE')
-        }
-        const before = this.diskState()
-        const result: ChangeResult = { ...request, changed: false,
-          ...this.ownerContext.get('hmr') !== undefined ? { application: 'applied' } : { application: 'restart-required', restartReason: 'no-hmr' } }
-        try {
-          const outcome = await operation(result)
-          if (outcome !== undefined) result.application = outcome
-          // A reload that waits for a restart leaves the change saved but not applied.
-          else if (result.application === 'applied' && result.restartReason !== undefined) result.application = 'restart-required'
-        } catch (error) {
-          if (error instanceof InstallCancelledError) {
-            result.application = 'cancelled'
-          } else {
-            result.application = 'failed'
-            result.error = managementError(error)
+      settled = await publishDshAfterLock(
+        body => withFileLock(join(this.profile.dir, 'package.json'), body, { waitMs: this.lockWaitMs }),
+        async () => {
+          if (this.abort.signal.aborted) {
+            throw new PluginManagerError('plugin-manager: the manager is disposed; retry after the Host reloads it', 'PLUGIN_MANAGER_UNAVAILABLE')
           }
-        }
-        if (result.application !== 'restart-required') delete result.restartReason
-        result.changed = before !== this.diskState()
-        this.metas.clear()
-        this.ownerContext.emit('plugin-manager/changed', { reason })
-        return result
-      }, { waitMs: this.lockWaitMs })
+          const before = this.diskState()
+          const result: ChangeResult = { ...request, changed: false,
+            ...this.ownerContext.get('hmr') !== undefined ? { application: 'applied' } : { application: 'restart-required', restartReason: 'no-hmr' } }
+          try {
+            const outcome = await operation(result)
+            if (outcome !== undefined) result.application = outcome
+            // A reload that waits for a restart leaves the change saved but not applied.
+            else if (result.application === 'applied' && result.restartReason !== undefined) result.application = 'restart-required'
+          } catch (error) {
+            if (error instanceof InstallCancelledError) {
+              result.application = 'cancelled'
+            } else {
+              result.application = 'failed'
+              result.error = managementError(error)
+            }
+          }
+          if (result.application !== 'restart-required') delete result.restartReason
+          result.changed = before !== this.diskState()
+          this.metas.clear()
+          return result
+        }, () => this.ownerContext.emit('plugin-manager/changed', { reason }))
     } catch (error) {
       this.reportOperation({ ...facts, time: new Date().toISOString(), phase: 'unknown' })
       throw error

@@ -222,6 +222,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         }),
       ],
     }
-  }, { prepend: true })
+  }, { prepend: true, waitForActivation: true })
   await projectionReady
 }

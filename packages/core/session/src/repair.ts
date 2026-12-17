@@ -1,3 +1,4 @@
+import { dshRepairSettles, dshRepairTail, verifyInterruptedTail } from '@deepseek-ai/cordis'
 /**
  * Pending tool-result recovery shared by failed live steps, interrupted logs,
  * and fork seeds. Tail repair preserves closed steps and supplies only missing
@@ -86,14 +87,14 @@ export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurn
   // synthetic closers (reusing the last timestamp keeps them deterministic and
   // never invents a "future" time).
   const closers: SessionEvent[] = recovery.results()
-  let seq = last.seq + closers.length + 1
+  const [stepSeq, turnSeq] = dshRepairTail(last.seq, closers.length, openStep !== null)
   const time = last.time
 
   // Close an open step before its turn.
   if (openStep !== null) {
-    closers.push({ type: 'step/end', seq: SessionSeq(seq++), time, data: { turn: openTurn, step: openStep } })
+    closers.push({ type: 'step/end', seq: SessionSeq(stepSeq), time, data: { turn: openTurn, step: openStep } })
   }
-  closers.push({ type: 'turn/end', seq: SessionSeq(seq++), time, data: { turn: openTurn, reason: { kind: cause.kind } } })
+  closers.push({ type: 'turn/end', seq: SessionSeq(turnSeq), time, data: { turn: openTurn, reason: { kind: cause.kind } } })
   return closers
 }
 
@@ -136,8 +137,8 @@ export class ToolCallRecovery {
       case 'tool/result': {
         const callId = event.data.message.source.callId
         const entry = this.pendingCalls.get(callId)
-        if (event.surfaceOp === 'append' && entry !== undefined
-          && entry.turn === event.data.turn && entry.step === event.data.step) {
+        // Match the original call scope before discarding its repair obligation.
+        if (dshRepairSettles(event.surfaceOp === 'append', entry, event.data)) {
           this.pendingCalls.delete(callId)
         }
         break
@@ -207,5 +208,5 @@ export class ToolCallRecovery {
  * @returns the synthetic `interrupted` closer events to append after `events`; empty when the log is already balanced.
  */
 export function interruptedTurnClosers(events: readonly SessionEvent[]): SessionEvent[] {
-  return openTurnClosers(events, { kind: 'interrupted' })
+  return verifyInterruptedTail(events, openTurnClosers(events, { kind: 'interrupted' }))
 }

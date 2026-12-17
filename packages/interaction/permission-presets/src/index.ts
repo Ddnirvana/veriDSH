@@ -1,3 +1,5 @@
+import { dshPresetPublication } from '@deepseek-ai/cordis'
+import { dshPermissionReady, planDshInitialPermission, planDshPermissionChange, selectDshPermissionPreset } from '@deepseek-ai/cordis'
 /**
  * User-facing permission presets over the independent sandbox-mode and
  * approval-policy knobs. A switch records the selected preset, then writes
@@ -220,9 +222,11 @@ export class PermissionPresetService extends TypertRemoteService {
 
   private readonly presets: Record<string, PresetSpec>
   private autoAdmit: (() => void) | undefined
+  private autoRevision = 0n
   private defaultSettings: () => PermissionSettings
 
   private permissionProjectionHandle: ProjectionHandle<PermissionProjectionState> | undefined
+  private permissionProjectionPhase?: () => number
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'permissionPresets')
@@ -260,7 +264,8 @@ export class PermissionPresetService extends TypertRemoteService {
     const selectionSchema = zod.object({
       currentValue: zod.string().min(1),
     }) as zod.ZodType<PermissionSelection>
-    this.permissionProjectionHandle = await ctx.sessionProjections.register({
+    const phase = ctx.fiber._disposables.captureRegistrationPhase()
+    const handle = await ctx.sessionProjections.register({
       key: 'permissions',
       stateVersion: 2,
       stateSchema: permissionStateSchema,
@@ -268,6 +273,14 @@ export class PermissionPresetService extends TypertRemoteService {
       apply: applyPermissionEvent,
       wire: { viewSchema: selectionSchema, view: state => ({ currentValue: this.derive(state) }) },
     })
+    // Registration may suspend. Only the original live owner can publish
+    // the handle before the existing-agent sweep or a new agent admission.
+    if (!dshPermissionReady(true, phase())) {
+      await handle.dispose()
+      throw new Error('permission: projection owner retired during initialization')
+    }
+    this.permissionProjectionHandle = handle
+    this.permissionProjectionPhase = phase
     for (const agent of ctx.agents.list()) {
       this.pinInitialPermission(agent.session)
     }
@@ -400,9 +413,11 @@ export class PermissionPresetService extends TypertRemoteService {
     return this.ctx.effect(() => {
       if (this.autoAdmit !== undefined) throw new Error('permission: preset "auto" is already registered')
       this.autoAdmit = admit
+      this.autoRevision += 1n
       this.emitCatalogChanged()
       return () => {
         this.autoAdmit = undefined
+        this.autoRevision += 1n
         this.emitCatalogChanged()
       }
     }, 'permissionPresets.registerAuto()')
@@ -418,7 +433,8 @@ export class PermissionPresetService extends TypertRemoteService {
   }
 
   private permissionState(session: Session): PermissionProjectionState {
-    if (this.permissionProjectionHandle === undefined) {
+    if (!dshPermissionReady(this.permissionProjectionHandle !== undefined, this.permissionProjectionPhase?.() ?? 4)
+      || !this.permissionProjectionHandle) {
       throw new Error('permission: presets are not ready; await plugin activation before creating or restoring a session')
     }
     return this.permissionProjectionHandle.stateOf(session)
@@ -441,16 +457,9 @@ export class PermissionPresetService extends TypertRemoteService {
   private derive(state: KnobState): string {
     const sandbox = state.sandbox ?? this.ctx.shell.sandboxMode
     const approval = state.approval ?? this.ctx.approval.config.policy ?? 'ask'
-    const matches = (spec: PresetSpec): boolean => spec.sandbox === sandbox && spec.approval === approval
-    if (state.preset !== null) {
-      const spec = this.specOf(state.preset)
-      if (spec !== undefined && matches(spec)) return state.preset
-      if (state.preset === AUTO_PRESET && spec?.sandbox === sandbox && approval === 'never') return AUTO_PRESET
-    }
-    for (const [name, spec] of Object.entries(this.presets)) {
-      if (matches(spec)) return name
-    }
-    return CUSTOM_PRESET
+    const selected = state.preset === null ? undefined : this.specOf(state.preset)
+    return selectDshPermissionPreset({ sandbox, approval }, state.preset, selected,
+      state.preset === AUTO_PRESET && this.autoAdmit !== undefined, Object.entries(this.presets)) ?? CUSTOM_PRESET
   }
 
   /**
@@ -495,18 +504,26 @@ export class PermissionPresetService extends TypertRemoteService {
   /** Apply one preset through its durable identity and canonical knob setters. */
   private apply(session: Session, name: string, setApproval: (policy: ApprovalPolicy) => void): void {
     const spec = this.resolve(name)
-    if (name === AUTO_PRESET) this.autoAdmit?.()
+    // Cordis forwards methods through a fresh use-site proxy. A revision
+    // binds publication to the registration observed before invoking it.
+    const revision = this.autoRevision
+    const admission = dshPresetPublication(name === AUTO_PRESET, this.autoAdmit !== undefined)
+    if (admission === 0) throw new Error('permission: preset "auto" is unavailable')
+    if ((admission & 2) !== 0) this.autoAdmit?.()
     const current = this.current(session)
     const knobs = this.permissionState(session)
     const updateKnobs = (): void => {
-      if (spec.sandbox !== (knobs.sandbox ?? this.ctx.shell.sandboxMode)) {
+      if (planDshPermissionChange(false, spec.sandbox !== (knobs.sandbox ?? this.ctx.shell.sandboxMode), false) === 2) {
         setSandboxMode(session, spec.sandbox)
       }
-      if (spec.approval !== (knobs.approval ?? this.ctx.approval.config.policy ?? 'ask')) {
+      if (planDshPermissionChange(false, false, spec.approval !== (knobs.approval ?? this.ctx.approval.config.policy ?? 'ask')) === 4) {
         setApproval(spec.approval)
       }
     }
-    if (current !== name) session.append('permission/preset', { preset: name })
+    const publication = dshPresetPublication(name === AUTO_PRESET,
+      this.autoAdmit !== undefined && this.autoRevision === revision, current !== name)
+    if (publication === 0) throw new Error('permission: preset "auto" is unavailable')
+    if ((publication & 1) !== 0) session.append('permission/preset', { preset: name })
     updateKnobs()
   }
 
@@ -522,13 +539,14 @@ export class PermissionPresetService extends TypertRemoteService {
   private pinInitialPermission(session: Session): void {
     const state = this.permissionState(session)
     const { preset, sandbox, approval, seeded } = state
-    if (preset === AUTO_PRESET) {
-      if (this.autoAdmit === undefined) {
-        throw new Error('permission: cannot restore preset "auto" without its active integration')
-      }
+    const plan = planDshInitialPermission(seeded, preset !== null, sandbox !== null,
+      approval !== null, preset === AUTO_PRESET, this.autoAdmit !== undefined)
+    if (plan === 0) throw new Error('permission: cannot restore preset "auto" without its active integration')
+    if (plan & 2) {
+      if (!this.autoAdmit) throw new Error('Missing auto admission handler')
       this.autoAdmit()
     }
-    if (preset === null && sandbox === null && approval === null && !seeded) {
+    if (plan === 1) {
       const name = this.defaultPreset
       const spec = this.resolve(name)
       session.append('permission/preset', { preset: name })
@@ -538,13 +556,13 @@ export class PermissionPresetService extends TypertRemoteService {
     }
 
     const effective = this.derive(state)
-    if (preset === null && effective !== CUSTOM_PRESET) {
+    if ((plan & 4) && effective !== CUSTOM_PRESET) {
       session.append('permission/preset', { preset: effective })
     }
-    if (sandbox === null) {
+    if (plan & 8) {
       setSandboxMode(session, this.ctx.shell.sandboxMode as SandboxMode)
     }
-    if (approval === null) {
+    if (plan & 16) {
       setApprovalPolicy(session, this.ctx.approval.config.policy ?? 'ask')
     }
   }

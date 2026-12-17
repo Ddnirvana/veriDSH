@@ -1,3 +1,4 @@
+import { dshJsonContainer, dshValueEnvelope } from '@deepseek-ai/cordis'
 /**
  * Enforced JSON Schema subset shared by tool outputs, generated PTC mode
  * types, subagents, and workflows. The subset accepts any JSON root, an
@@ -86,59 +87,21 @@ const CONSTRAINT_KEYWORDS = new Set([
 const ANNOTATION_KEYWORDS = new Set(['description', 'title', 'default', 'examples'])
 const SCHEMA_TYPES: readonly JsonSchemaType[] = ['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']
 
-/* jscpd:ignore-start -- this realm boundary mirrors the session-owned lossless-JSON intrinsic test */
-/** Whether a realm-owned intrinsic prototype is backed by its native constructor. */
-function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): boolean {
-  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'constructor')
-  const constructor: unknown = descriptor?.value
-  if (typeof constructor !== 'function') return false
-  try {
-    return constructor.name === name
-      && constructor.prototype === prototype
-      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`
-  } catch {
-    return false
-  }
-}
-
-/** Whether a candidate is one realm's intrinsic `Object.prototype`. */
-function isIntrinsicObjectPrototype(value: object): boolean {
-  return Object.getPrototypeOf(value) === null && hasIntrinsicConstructor(value, 'Object')
-}
-
-/**
- * Test for a realm-agnostic plain JSON record without accepting arrays or
- * exotic objects.
- * @param value - candidate record from any JavaScript realm.
- * @returns Whether the value has a plain-object prototype chain.
- */
 export function isPlainJsonRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  try {
-    const prototype: unknown = Object.getPrototypeOf(value)
-    return prototype === null
-      || typeof prototype === 'object' && isIntrinsicObjectPrototype(prototype)
-  } catch {
-    return false
-  }
+  try { return dshJsonContainer(value,false) }
+  catch { return false }
 }
 
-/** Whether an array uses one realm's intrinsic `Array.prototype`. */
 function hasPlainArrayPrototype(value: unknown[]): boolean {
-  const prototype: unknown = Object.getPrototypeOf(value)
-  if (!Array.isArray(prototype) || !hasIntrinsicConstructor(prototype, 'Array')) return false
-  const objectPrototype: unknown = Object.getPrototypeOf(prototype)
-  return typeof objectPrototype === 'object'
-    && objectPrototype !== null
-    && isIntrinsicObjectPrototype(objectPrototype)
+  return dshJsonContainer(value,true)
 }
-/* jscpd:ignore-end */
+
 
 /** Return whether a record contains only own enumerable string keys. */
 function hasOnlyEnumerableStringKeys(value: object): boolean {
   try {
-    return Reflect.ownKeys(value)
-      .every(key => typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(value, key))
+    return dshValueEnvelope.record(value, Reflect.ownKeys(value))
   } catch {
     return false
   }
@@ -161,7 +124,7 @@ export function isJsonSchemaRecord(value: unknown): value is Record<string, unkn
 export function isPlainJsonArray(value: unknown): value is unknown[] {
   if (!Array.isArray(value)) return false
   try {
-    if (!hasPlainArrayPrototype(value) || Reflect.ownKeys(value).length !== value.length + 1) return false
+    if (!hasPlainArrayPrototype(value) || !dshValueEnvelope.arrayValue(value)) return false
     for (let index = 0; index < value.length; index++) {
       if (!Object.hasOwn(value, index)) return false
     }
@@ -173,7 +136,7 @@ export function isPlainJsonArray(value: unknown): value is unknown[] {
 
 /** Lossless finite JSON number, excluding negative zero. */
 function isJsonNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0)
+  return typeof value === 'number' && dshValueEnvelope.number(value)
 }
 
 /** Whether a scalar is valid for one declared schema type. */

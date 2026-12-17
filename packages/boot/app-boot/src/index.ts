@@ -1,3 +1,10 @@
+import { stageProfileTree } from './verified-profile-tree.ts'
+import { dshDuplicateProvision } from '@deepseek-ai/cordis'
+import { dshRejectProfileCandidate } from '@deepseek-ai/cordis'
+import { runProfileEdit, publishProfile, publishedProfile, restoreProfile } from './verified-profile-reload.ts'
+export { rejectedProfile, retryRejectedProfile, publishedProfile, withPackageModules } from './verified-profile-reload.ts'
+import { dshLoaderFiber, dshRetryLoaderEntry } from '@deepseek-ai/cordis'
+import { dshInactiveEntry, dshRequiredStartup } from '@deepseek-ai/cordis'
 /**
  * Shared boot glue for `dsh` profiles, including the CLI packaged by the Python runtime wheel: load the gitignored
  * `.env`, install the fail-loud Loader guards, resolve the config path (snapshot-aware), load the
@@ -323,7 +330,7 @@ export interface ProfileRecomposition {
 export function recomposeProfile(
   ctx: Context, patches: PatchOptions[], binName: string, options: ProfileRecompositionOptions = {},
 ): Promise<ProfileRecomposition> {
-  return recompose(ctx, patches, binName, options, true)
+  return runProfileEdit(ctx,patches,input=>recompose(ctx,input,binName,options,true),result=>result.restartReason)
 }
 
 /**
@@ -338,18 +345,20 @@ export function recomposeProfile(
 export async function reconcileProfilePatches(
   ctx: Context, patches: PatchOptions[], binName: string, requiredIds: readonly string[] = [],
 ): Promise<string[]> {
-  return (await recompose(ctx, patches, binName, { requiredIds }, false)).warnings
+  return (await runProfileEdit(ctx,patches,input=>recompose(ctx,input,binName,{ requiredIds },false))).warnings
 }
 
 async function recompose(
   ctx: Context, patches: PatchOptions[], binName: string, options: ProfileRecompositionOptions, withResolution: boolean,
+  file?: { include:Include; tree:EntryOptions[]; base:Include.Config }, hmr?:{ replacingFiles:boolean },
 ): Promise<ProfileRecomposition> {
   const { requiredIds = [], running = [] } = options
   let applying = false
+  let restore: (()=>Promise<void>) | undefined
   // The rows stopped first, which a failure before the generation applies puts back.
   let stopped: StoppedRow[] = []
   try {
-    const entry = bootstrapIncludes.get(ctx)
+    const entry = file?.include.ctx.fiber.entry ?? bootstrapIncludes.get(ctx)
     if (entry === undefined) throw new Error(`${binName}: profile reload requires the root Include entry`)
     // Reading the prior state imports nothing, so plugin code does not run before the next resolution publishes.
     const previousFailures = (await inactiveEntries(ctx, false)).map((failure): RecordedFailure => ({
@@ -359,18 +368,29 @@ async function recompose(
       diagnostic: failure.entry === undefined || failure.entry.fiber?.uid ? reloadDiagnostic(failure) : undefined,
     }))
     // Removed entries leave the Loader store before their async disposers finish.
-    const previousFibers = [...ctx.loader.entries()].flatMap(row => row.fiber === undefined ? [] : [row.fiber])
+    const previousFibers = [...liveEntries(ctx)].flatMap((row) => {
+      const wrapper = row.fiber
+      return wrapper === undefined ? [] : [dshLoaderFiber(wrapper, wrapper.ctx.fiber, 'lifecycle')]
+    })
     const { patches: previous = [], ...includeConfig } = entry.options.config as Include.Config
+    const previousPublication=publishedProfile(ctx)
+    const profileBase=previousPublication?.revision ?? publishProfile(ctx,previous)
     const current = withResolution ? ctx.get('pluginPackages')?.resolution : undefined
     // A plain-data resolution has no inputs to recompute from.
     const successor = current instanceof ProfileRuntimeResolution ? await current.computeLatestResolution() : undefined
-    if (successor !== undefined) {
+    const samePackages = successor===undefined || current!==undefined && resolutionTable(current)===resolutionTable(successor)
+    const stageBindings = !hmr?.replacingFiles && samePackages
+    // Selecting additional plugins from an already installed bundle need not move the resolver.
+    const locations = ({ localPackageNames, entries, linkedRoots }: RuntimeResolution) =>
+      JSON.stringify([localPackageNames, entries, linkedRoots])
+    if (!hmr && successor && current && locations(current) !== locations(successor)) return { warnings:[],restartReason:'package-moved' }
+    if (successor !== undefined && !stageBindings) {
       // Rows the generation no longer lists stop, and their disposal finishes, while their packages are still mapped.
       const listed = rowIds(structuredClone(patches))
       const composed = rowIds(structuredClone(previous))
       // Only rows of the root Include's tree; a nested Include file has its own ids.
       const tree = entry.subgroup?.tree
-      const dropped = [...ctx.loader.entries()]
+      const dropped = [...liveEntries(ctx)]
         .filter(row => row.parent.tree === tree && composed.has(row.options.id) && !listed.has(row.options.id))
       // A dropped group takes its rows with it.
       const ids = new Set(dropped.map(row => row.options.id))
@@ -392,6 +412,7 @@ async function recompose(
       }
       try {
         publish(ctx, successor)
+        if (current!==undefined) restore=async()=>{publish(ctx,current)}
       } catch (error) {
         if (!(error instanceof ResolutionRestartRequired)) throw error
         // The generation waits for the mappings the rejected publication would change.
@@ -401,15 +422,111 @@ async function recompose(
     // The recomposition judges the rows the launch judged, resolved from the file this Include read.
     const parentURL = new URL('.', new URL(includeConfig.path, entry.parent.tree.ctx.baseUrl)).href
     const prepared = prepareProfilePatches(ctx, patches, parentURL, binName)
+    // A settings refresh can retain the live references of already active
+    // plugins. File, package and structural changes still require shadow staging.
+    const rootInclude = entry.subtree as Include
+    // A watcher may recompute the same package map. Preserve live references
+    // only for a pure config change with no unresolved imports to retry.
+    const liveSettings = stageBindings && !file && (!withResolution || ![...liveEntries(ctx)].some(importFailed)) && (() => {
+      // Projection assigns temporary IDs. Keep anonymous insertions anonymous
+      // while testing whether a refresh can reuse existing references.
+      if (!entry.fiber) return false
+      const candidate = entry.fiber.resolveConfig({ ...includeConfig, patches: structuredClone(prepared) })
+      const next = rootInclude.projectProfile(candidate as Include.Config)
+      return next.length === rootInclude.root.data.length && next.every((row, index) => {
+        const current = rootInclude.store[row.id]
+        return rootInclude.root.data[index]?.id === row.id && current?.acceptsLiveConfig(row)
+      })
+    })()
+    if (stageBindings && !liveSettings) {
+      applying=true
+      const include = entry.subtree as Include
+      const config = { ...includeConfig,patches:prepared }
+      if (!entry.fiber) throw new Error('Profile is no longer mounted')
+      const effective = entry.fiber.resolveConfig(config) as Include.Config
+      if (file && (!entry.fiber?.uid || file.base!==include.config)) throw new Error('File edit superseded by another profile change')
+      const retry=withResolution ? [...liveEntries(ctx)].filter(importFailed) : []
+      const activeIds=new Set([...liveEntries(ctx)].filter(row=>row.fiber?.state===FIBER_ACTIVE).map(row=>row.id))
+      const named = file ? undefined : rowIds(structuredClone(prepared))
+      const introducedFailure=(f:InactiveEntry)=>{
+        const { entry, outcome } = f
+        const diagnostic = reloadDiagnostic(f)
+        // Validation can reject a row before the loader installs an Entry.
+        if (!entry) return !previousFailures.some(old => sameFailure(old, f))
+        const options = JSON.stringify(entry.options)
+        const known = ctx.loader.rejectedProfileEntries.previous(entry, diagnostic) ||
+          previousFailures.some(old=>sameFailure(old,f) || withResolution &&
+            old.entry?.id===entry.id && old.options===options &&
+            (old.diagnostic===undefined || old.diagnostic===diagnostic))
+        const duplicate = named !== undefined && !named.has(entry.options.id) && outcome.kind === 'failed' &&
+          dshDuplicateProvision(outcome.error, entry.fiber?.ctx, entry.options.name, requiredIds)
+        return dshRejectProfileCandidate(requiredIds.includes(entry.options.id), outcome.kind==='pending',
+          activeIds.has(entry.id), known, duplicate)
+      }
+      const candidate = file ? structuredClone(file.tree) : include.projectProfile(effective)
+      // A rejected declaration never gets a Fiber. Report the row before any candidate starts.
+      for (const row of candidate) {
+        const issues = validateOptions(row, EntryTree.sep)
+        if (issues.length) throw new Error(activationDiagnostic(binName, [{
+          entry: undefined, options: row, id: row.id, name: row.name,
+          outcome: { kind: 'failed', error: new EntryValidationError(issues), phase: 'invalid entry options' },
+        }], false).trimEnd())
+      }
+      const staged = await stageProfileTree(include,candidate,requiredIds,retry,async (rows)=>{
+        const failed=(await inactiveEntries(ctx,true,rows)).filter(f=>f.outcome.kind!=='pending' && introducedFailure(f))
+        if (!failed.length) return
+        ctx.loader.rejectedProfileEntries.remember(
+          failed.flatMap(f => f.entry ? [{ entry: f.entry, diagnostic: reloadDiagnostic(f) }] : []),
+        )
+        throw new Error(activationDiagnostic(binName,failed,false).trimEnd())
+      })
+      const rows = [...liveEntries(ctx)].filter(row=>!staged.inRetired(row)).concat(staged.rows)
+      let published=false
+      try {
+        const failures=await inactiveEntries(ctx,true,rows)
+        const introduced=failures.filter(introducedFailure)
+        if (introduced.length) {
+          ctx.loader.rejectedProfileEntries.remember(
+            failures.flatMap(f => f.entry ? [{ entry: f.entry, diagnostic: reloadDiagnostic(f) }] : []),
+          )
+          throw new Error(activationDiagnostic(binName,introduced,false).trimEnd())
+        }
+        await staged.publish((scope)=>{
+          publishProfile(ctx,file ? (previousPublication?.patches ?? previous) : prepared,rows,scope,profileBase)
+          published=true
+          if (!file) {
+            entry.update({ config },false,false,{ tree:include,effective })
+            include.config=effective
+          }
+        })
+        ctx.loader.rejectedProfileEntries.clear()
+        const warnings=failures.map(reloadDiagnostic)
+        try {ctx.emit('app-boot/config-reload')} catch(error) {warnings.push('Profile published; reload listener failed: '+String(error))}
+        return { warnings }
+      } catch(error) {
+        if (published) {
+          ctx.loader.rejectedProfileEntries.clear()
+          return { warnings:['Profile published; listener notification failed: '+String(error)] }
+        }
+        try {await staged.discard()}
+        catch(recovery) {throw new AggregateError([error,recovery],'Profile edit and recovery failed',{ cause:error })}
+        throw error
+      }
+    }
+    if (!hmr?.replacingFiles) restore=()=>restoreProfile(ctx,async()=>{
+      if (successor!==undefined && current!==undefined) publish(ctx,current)
+      await entry.update({ config: { ...includeConfig, patches: previousPublication?.patches ?? previous } })
+      await ctx.loader.await()
+    })
     applying = true
-    const retried = [...new Set([...running, ...withResolution ? [...ctx.loader.entries()].filter(importFailed) : []])]
+    const retried = [...new Set([...running, ...withResolution ? [...liveEntries(ctx)].filter(importFailed) : []])]
     // Group.update replaces its data array and attempts every row it still lists, including failed imports.
     const priorData = new Map(retried.map(row => [row, row.parent.data]))
     try {
       await entry.update({ config: { ...includeConfig, patches: prepared } })
     } finally {
       // Only rows whose Group did not update still need an explicit retry after the awaited update.
-      await resume(ctx, retried.filter(row => row.parent.data === priorData.get(row)))
+      await resume(ctx, retried.filter(row => dshRetryLoaderEntry(row.parent.data === priorData.get(row), true, true)))
     }
     await Promise.allSettled(previousFibers.map(fiber => fiber.await()))
     await ctx.loader.await()
@@ -420,11 +537,27 @@ async function recompose(
       if (failure.outcome.kind === 'pending') return false
       // An entry that ran before the caller stopped it is a new failure even when it failed the same way before.
       if (failure.entry !== undefined && running.includes(failure.entry)) return true
-      return !previousFailures.some(previous => sameFailure(previous, failure))
+      return (failure.entry === undefined || !ctx.loader.rejectedProfileEntries.previous(failure.entry, reloadDiagnostic(failure)))
+        && !previousFailures.some(previous => sameFailure(previous, failure))
     })
+    if (introduced.length > 0) ctx.loader.rejectedProfileEntries.remember(
+      failures.flatMap(f => f.entry ? [{ entry: f.entry, diagnostic: reloadDiagnostic(f) }] : []),
+    )
     if (introduced.length > 0) throw new Error(activationDiagnostic(binName, introduced, false).trimEnd())
-    ctx.emit('app-boot/config-reload')
+    publishProfile(ctx,prepared,undefined,undefined,profileBase)
+    ctx.loader.rejectedProfileEntries.clear()
+    restore=undefined
+    try {ctx.emit('app-boot/config-reload')}
+    catch(error) {
+      return { warnings:[...failures.map(reloadDiagnostic),'Profile published; reload listener failed: '+String(error)] }
+    }
     return { warnings: failures.map(reloadDiagnostic) }
+  } catch (error) {
+    if (restore) {
+      try {await restore()}
+      catch (recovery) {throw new AggregateError([error,recovery],'Profile reload and restoration failed',{ cause:error })}
+    }
+    throw error
   } finally {
     // Before the generation applies, the rows removed first and the entries the caller stopped run again.
     if (!applying && (stopped.length > 0 || running.length > 0)) {
@@ -490,11 +623,12 @@ function rowIds(patches: readonly PatchOptions[]): Set<string> {
 }
 
 /** Publish a generation unless it maps exactly what is published, which would only drop the package caches. */
+function resolutionTable({ localPackageNames,entries,linkedRoots,bundlePlugins }:RuntimeResolution) {
+  return JSON.stringify([localPackageNames,entries,linkedRoots,bundlePlugins])
+}
 function publish(ctx: Context, next: RuntimeResolution): void {
-  const table = ({ localPackageNames, entries, linkedRoots, bundlePlugins }: RuntimeResolution): string =>
-    JSON.stringify([localPackageNames, entries, linkedRoots, bundlePlugins])
   const packages = ctx.pluginPackages
-  if (table(packages.resolution as RuntimeResolution) !== table(next)) packages.replace(next)
+  if (resolutionTable(packages.resolution as RuntimeResolution) !== resolutionTable(next)) packages.replace(next)
 }
 
 /** Whether an enabled entry below a running parent has no fiber or keeps the disposed fiber of a failed import. */
@@ -515,9 +649,9 @@ function enabledEntry(entry: Entry): boolean {
 
 /** Start invalidated entries the Loader still holds without a running fiber, then wait until it settles. */
 async function resume(ctx: Context, invalidated: readonly Entry[]): Promise<void> {
-  const entries = new Set(ctx.loader.entries())
+  const entries = new Set(liveEntries(ctx))
   // A stopped entry starts again on update even with unchanged options; an unchanged Include does not update its rows.
-  for (const row of invalidated) if (entries.has(row) && !row.fiber?.uid) await row.update({}, false, true)
+  for (const row of invalidated) if (dshRetryLoaderEntry(true, entries.has(row), !row.fiber?.uid)) await row.update({}, false, true)
   await ctx.loader.await()
 }
 
@@ -1038,30 +1172,8 @@ export function installFailLoud(
  * Value mirrors used because Cordis's const enum has no runtime object to import.
  * Keep aligned with `packages/client/web/src/loader-status.ts`.
  */
-const FIBER_PENDING = 0 as FiberState.PENDING
 const FIBER_ACTIVE = 2 as FiberState.ACTIVE
-const FIBER_FAILED = 3 as FiberState.FAILED
 const FIBER_DISPOSED = 4 as FiberState.DISPOSED
-
-/**
- * Entry ids whose presence defines a usable DSH application.
- *
- * The list is global rather than profile metadata. Missing or disabled ids do
- * not affect startup; an enabled listed entry must activate. The list covers
- * shared Agent execution, application endpoints, and Web bootstrap/transport.
- */
-const requiredStartupEntryIds = new Set<string>([
-  'agent-loop',
-  'tool-registry-native',
-  'tool-registry-ptc',
-  'webserver',
-  'web-runtime',
-  'modules',
-  'connection',
-  'headless-runner',
-  'acp',
-  'sdk-jsonrpc-server',
-])
 
 /** Render plugin stacks, nested causes, and aggregate member failures once per error. */
 function formatActivationError(error: unknown, stacks = true): string {
@@ -1189,28 +1301,31 @@ function rejectedOptions(ctx: Context): InactiveEntry[] {
  * An entry whose import failed reports the error importing it raises now; without
  * `importNow` nothing is imported and the entry reports a failed import without the import error.
  */
-async function inactiveEntries(ctx: Context, importNow = true): Promise<InactiveEntry[]> {
+async function inactiveEntries(ctx: Context, importNow = true, rows: Iterable<Entry> = liveEntries(ctx)): Promise<InactiveEntry[]> {
   const failures: InactiveEntry[] = []
   const rejectionReasons: unknown[] = []
-  for (const entry of ctx.loader.entries()) {
+  for (const entry of rows) {
     try {
-      if (entry.disabled) continue
+      if (entry.disabled && dshInactiveEntry(true, false, 0) === 0) continue
     } catch (error) {
       failures.push({ ...identify(entry), outcome: { kind: 'failed', error, phase: 'disabled expression failed' } })
       continue
     }
-    const fiber = entry.fiber
-    // An entry whose import failed has no fiber, or keeps the disposed fiber of its previous activation.
-    if (fiber === undefined || fiber.state === FIBER_DISPOSED) {
+    const wrapper = entry.fiber
+    const fiber = wrapper && dshLoaderFiber(wrapper, wrapper.ctx?.fiber ?? wrapper, 'lifecycle')
+    const state = fiber?.state
+    const route = dshInactiveEntry(false, fiber !== undefined, state ?? 0)
+    // Import observation is distinct from waiting for an existing failed fiber.
+    if (route === 1) {
       const error = importNow ? await importFailure(entry) : undefined
       failures.push({ ...identify(entry), outcome: error === undefined
         ? { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` }
         : { kind: 'failed', error, phase: 'failed to import' } })
       continue
     }
-    const state = fiber.state
-    if (state === FIBER_ACTIVE) continue
-    if (state === FIBER_FAILED) {
+    if (route === 0) continue
+    if (fiber === undefined) throw new Error('Invalid startup fiber observation')
+    if (route === 2) {
       try {
         await fiber.await()
       } catch (error) {
@@ -1219,7 +1334,7 @@ async function inactiveEntries(ctx: Context, importNow = true): Promise<Inactive
       }
       continue
     }
-    if (state === FIBER_PENDING) {
+    if (route === 3) {
       const missing = Object.keys(fiber.inject).filter(service => fiber.ctx.get(service) === undefined)
       failures.push({
         ...identify(entry),
@@ -1308,8 +1423,9 @@ export async function auditStartupEntries(
   warn: (line: string) => void = line => void process.stderr.write(line),
 ): Promise<void> {
   const failures = await inactiveEntries(ctx)
-  const required = new Set(failures.filter(failure => (failure.entry !== undefined && failure.entry === bootstrapIncludes.get(ctx))
-    || requiredStartupEntryIds.has(failure.id)))
+  const include = bootstrapIncludes.get(ctx)
+  const required = new Set(failures.filter(({ entry, id }) =>
+    dshRequiredStartup(id.replace(/^tool-registry-(native|ptc)$/, 'tool-executor-$1'), entry !== undefined && entry === include)))
   if (required.size > 0) {
     throw new StartupError(startupDiagnostic(binName, failures, required), failures.map(failure => ({
       id: failure.id, module: failure.name, required: required.has(failure),
@@ -1387,6 +1503,14 @@ export async function boot(
     await ctx.get('loader')?.await()
     if (ctx.get('loader') === undefined) return ctx
     await auditStartupEntries(ctx, binName)
+    const include=bootstrapIncludes.get(ctx)
+    if (include) {
+      publishProfile(ctx,(include.options.config as Include.Config).patches ?? [])
+      Include.fileEdits.set(ctx[Context.root],async (source,tree)=>{
+        const base=source.config
+        await runProfileEdit(ctx,base.patches ?? [],input=>recompose(ctx,input,binName,{},false,{ include:source,tree,base }))
+      })
+    }
     return ctx
   } catch (cause) {
     if (cause instanceof StartupError) {
@@ -1418,3 +1542,12 @@ export async function boot(
     await diagnostics.fiber.dispose()
   }
 }
+
+/** Hold the profile writer from before package withdrawal through publication or recovery. */
+export function runPackageProfile<T extends { restartReason?:string }>(ctx:Context,patches:PatchOptions[],
+  retry:(input:PatchOptions[])=>Promise<unknown>,
+  run:(compose:(options:ProfileRecompositionOptions,replacingFiles:boolean)=>Promise<ProfileRecomposition>)=>Promise<T>):Promise<T> {
+  return runProfileEdit(ctx,patches,input=>run((options,replacingFiles)=>recompose(ctx,input,'dsh',options,true,undefined,{ replacingFiles })),result=>result.restartReason,retry)
+}
+
+function liveEntries(ctx:Context) {return ctx.loader.activeEntries?.() ?? ctx.loader.entries()}

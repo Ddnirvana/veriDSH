@@ -1,3 +1,4 @@
+import { dshCheckpointReduces, dshSummaryReady, dshSummaryTransaction } from '@deepseek-ai/cordis'
 /**
  * Surface retention selection and the shared log-recorded compaction
  * transaction for automatic open-turn and manual idle-session compaction.
@@ -189,18 +190,10 @@ export async function compactSurfaceRegion(
     'compaction',
   )
 
-  let owner: number | null
-  if (options.owner === null) {
-    if (entryState.openTurn !== null) {
-      throw new ManualCompactionError('busy', 'manual compaction: the session already has an open turn')
-    }
-    owner = null
-  } else {
-    if (entryState.openTurn === null) {
-      throw new Error('compactRegion: no open turn — automatic compaction events must be enclosed in a turn')
-    }
-    owner = entryState.openTurn
-  }
+  const ownership = dshSummaryTransaction.owner(options.owner === null, entryState.openTurn !== null)
+  if (ownership === 1) throw new ManualCompactionError('busy', 'manual compaction: the session already has an open turn')
+  if (ownership === 2) throw new Error('compactRegion: no open turn — automatic compaction events must be enclosed in a turn')
+  const owner = entryState.openTurn
 
   const compactionId = brandString<CompactionId>(randomUUID())
   const lifecycle = {
@@ -213,6 +206,7 @@ export async function compactSurfaceRegion(
     ? assertWholeSurfaceUnchanged
     : assertSelectedSpanStable
   let failure: TransactionFailure | undefined
+  let flushFailed = false
   let flushFailure: unknown
   let result: CompactionResult | undefined
   let closed = false
@@ -255,6 +249,7 @@ export async function compactSurfaceRegion(
     try {
       await options.flush()
     } catch (error: unknown) {
+      flushFailed = true
       flushFailure = error
     }
   }
@@ -264,10 +259,10 @@ export async function compactSurfaceRegion(
     if (options.owner === null) throwManualFailure(failure)
     throw failure.error
   }
-  if (flushFailure !== undefined) {
+  if (flushFailed) {
     throw new ManualCompactionError(
       'persistence',
-      'manual compaction durability checkpoint failed',
+      options.owner === null ? 'manual compaction durability checkpoint failed' : 'automatic compaction durability checkpoint failed',
       { cause: flushFailure },
     )
   }
@@ -311,9 +306,7 @@ function assertCompactionInactive(
   latestEndSeedSeq: SessionSeq | undefined,
   stage: string,
 ): void {
-  if (unmatchedCompactionStart === undefined
-    || (latestEndSeedSeq !== undefined
-      && latestEndSeedSeq > unmatchedCompactionStart.seq)) return
+  if (!dshSummaryTransaction.locked(unmatchedCompactionStart?.seq, latestEndSeedSeq)) return
   throw new ManualCompactionError(
     'busy',
     `${stage}: compaction already in progress; the session compaction lock is already active`,
@@ -339,9 +332,10 @@ function validateSurfaceRegion(session: Session, start: SessionSeq, end: Session
   const nodes = session.surface.nodes
   const startIdx = nodes.indexOf(start)
   const endIdx = nodes.indexOf(end)
-  if (startIdx === -1) throw new Error(`compactRegion: start seq ${start} not found in surface`)
-  if (endIdx === -1) throw new Error(`compactRegion: end seq ${end} not found in surface`)
-  if (startIdx > endIdx) {
+  const position = dshSummaryTransaction.positions(startIdx, endIdx, nodes.length)
+  if (position === 1) throw new Error(`compactRegion: start seq ${start} not found in surface`)
+  if (position === 2) throw new Error(`compactRegion: end seq ${end} not found in surface`)
+  if (position === 3) {
     throw new Error(
       `compactRegion: start seq ${start} (position ${startIdx}) is after end seq ${end} (position ${endIdx}) on the surface`,
     )
@@ -352,11 +346,13 @@ function validateSurfaceRegion(session: Session, start: SessionSeq, end: Session
     throw new Error('compactRegion: the selected range includes the protected initial system message')
   }
   // oxlint-disable-next-line typescript/no-non-null-assertion
-  if (!toolPairingBalancedBefore(session, nodes[startIdx]!)) {
+  const before = toolPairingBalancedBefore(session, nodes[startIdx]!)
+  const last = nodes[endIdx]
+  const pairing = dshSummaryTransaction.pairing(before, before && last !== undefined && toolPairingBalancedAfter(session, last))
+  if (pairing === 1) {
     throw new Error(`compactRegion: start seq ${start} is not a balanced boundary (would split a step's tool-call/result pair)`)
   }
-  // oxlint-disable-next-line typescript/no-non-null-assertion
-  if (!toolPairingBalancedAfter(session, nodes[endIdx]!)) {
+  if (pairing === 2) {
     throw new Error(`compactRegion: end seq ${end} is not a balanced boundary (would split a step, or the step is still open)`)
   }
 
@@ -406,13 +402,15 @@ async function summarizeCompaction(
       summaryResult = await dependencies.summarize(prepared.input, agent, signal)
       break
     } catch (error: unknown) {
-      if (signal?.aborted === true) throw error
+      if (dshSummaryTransaction.rejection(signal?.aborted === true) === 1) throw error
       assertStable(dependencies, agent.session, prepared)
-      if (!dependencies.recover(error, agent, prepared.shadowedSeqs, signal)) throw error
+      const recovered = dependencies.recover(error, agent, prepared.shadowedSeqs, signal)
+      if (dshSummaryTransaction.rejection(signal?.aborted === true, recovered) !== 3) throw error
       prepared = prepareCompaction(dependencies, agent.session,
         validateSurfaceRegion(agent.session, prepared.start, prepared.end))
     }
   }
+  if (!dshSummaryReady('stop', summaryResult.summary)) throw new Error('summarization produced no text summary content')
   const checkpointMessage = createUserMessage({
     content: frameSummary(summaryResult.summary),
     source: compactCheckpointSource(compactionId, sourceCommandId),
@@ -421,7 +419,7 @@ async function summarizeCompaction(
   // price; comparing it against the span's route price asks the real
   // question — does the replacement lower the next request's pressure.
   const framedSummaryTokenCount = dependencies.meter.estimateMessage(checkpointMessage)
-  if (framedSummaryTokenCount >= prepared.shadowedRouteTokenCount) {
+  if (!dshCheckpointReduces(framedSummaryTokenCount, prepared.shadowedRouteTokenCount)) {
     throw new Error(
       `summary is not smaller than the shadowed content (${framedSummaryTokenCount} estimated framed tokens >= ${prepared.shadowedRouteTokenCount})`,
     )
@@ -440,7 +438,7 @@ function assertWholeSurfaceUnchanged(
   prepared: PreparedCompaction,
 ): void {
   const current = dependencies.meter.measure(session)
-  if (!isDeepStrictEqual(current.nodes, prepared.measurement.nodes)) {
+  if (dshSummaryTransaction.stability(true, false, isDeepStrictEqual(current.nodes, prepared.measurement.nodes)) !== 0) {
     throw new SurfaceChangedError('compaction: session surface changed during summarization')
   }
 }
@@ -464,11 +462,12 @@ function assertSelectedSpanStable(
       { cause: error },
     )
   }
-  if (!isDeepStrictEqual([...current.shadowedSeqs], [...prepared.shadowedSeqs])) {
+  const sameSpan = isDeepStrictEqual([...current.shadowedSeqs], [...prepared.shadowedSeqs])
+  if (dshSummaryTransaction.stability(false, sameSpan, true) === 1) {
     throw new SurfaceChangedError('compaction: the selected span changed during summarization')
   }
   const measured = dependencies.meter.measure(session).nodes.slice(current.startIdx, current.endIdx + 1)
-  if (!isDeepStrictEqual(measured, prepared.selectedNodes)) {
+  if (dshSummaryTransaction.stability(false, sameSpan, isDeepStrictEqual(measured, prepared.selectedNodes)) !== 0) {
     throw new SurfaceChangedError('compaction: the selected span was rewritten during summarization')
   }
 }

@@ -1,3 +1,4 @@
+import { profilePlan } from "@deepseek-ai/cordis"
 import { composeError, Context } from '@deepseek-ai/cordis'
 import { isNonNullable, type Dict } from '@deepseek-ai/cosmokit'
 import url from 'node:url'
@@ -191,7 +192,12 @@ export abstract class EntryTree {
       const moved = target.tree === source.tree ? [] : members(entry)
       for (const member of moved) {
         const { id } = member.options
-        if (target.tree.store[id]) throw new Error(`entry ${id} already exists in the target tree`)
+        // Check all members before the first unlink. A destination collision
+        // would otherwise make the two trees disagree on the binding owner.
+        if (!profilePlan.transfer(source.tree.store[id] === member, !target.tree.store[id])) {
+          if (target.tree.store[id]) throw new Error(`entry ${id} already exists in the target tree`)
+          throw new Error(`entry ${id} lost its source tree binding`)
+        }
       }
       source.unlink(entry.options)
       target.data.splice(position ?? Infinity, 0, entry.options)

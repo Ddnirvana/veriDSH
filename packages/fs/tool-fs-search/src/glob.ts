@@ -371,8 +371,8 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
       const input = parseGlobArgs(args)
       const argv = buildGlobCommand(input)
       const run = exec.host === undefined
-        ? await runRipgrep(ctx, exec, 'glob', argv, caps.rawOutputMaxBytes, caps.graceMs, caps.stderrMaxBytes)
-        : await searchExecHost(exec, exec.host, 'glob', argv, caps.rawOutputMaxBytes)
+        ? await runRipgrep(ctx, exec, 'glob', argv, caps.rawOutputMaxBytes, caps.graceMs, caps.stderrMaxBytes, input.path)
+        : await searchExecHost(exec, exec.host, 'glob', argv, caps.rawOutputMaxBytes, input.path)
       const root = input.path === undefined ? '.' : toWorkdirRelative(input.path, run.workdir)
 
       const all: string[] = []

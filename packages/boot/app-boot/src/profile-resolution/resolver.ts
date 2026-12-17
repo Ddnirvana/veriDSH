@@ -1,3 +1,4 @@
+import { acceptsDshProfileMapping, acceptsDshProfileLocalName, selectDshProfilePrefix, relocateDshProfileImport } from '@deepseek-ai/cordis'
 /** In-memory profile package routing for Node's default ESM and CommonJS loaders. */
 
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
@@ -448,13 +449,15 @@ class MovedDirectories {
    * @returns The file to load.
    */
   relocate(filename: string, parent: string | undefined): string {
+    if (this.targets.size === 0) return filename
     let from = ''
     for (const dir of this.targets.keys()) {
-      if (filename.startsWith(dir) && dir.length > from.length) from = dir
+      if (selectDshProfilePrefix(filename.startsWith(dir), from.length, dir.length)) from = dir
     }
-    if (from === '' || parent?.startsWith(from) === true) return filename
+    const inside = parent?.startsWith(from) === true
+    if (!relocateDshProfileImport(from !== '', inside, true)) return filename
     const relocated = (this.targets.get(from) as string) + filename.slice(from.length)
-    return existsSync(relocated) ? relocated : filename
+    return relocateDshProfileImport(true, inside, existsSync(relocated)) ? relocated : filename
   }
 }
 
@@ -479,24 +482,20 @@ class ResolutionRouter {
     const moves: [string, string][] = []
     for (const [name, current] of this.current.entries) {
       const next = entries.get(name)
-      if (next === undefined && current.scope === 'profile') continue
-      if (next !== undefined && current.scope === 'profile' && next.scope === 'profile') {
-        // Real directories are compared: a link keeps its path when its target changes.
-        if (current.realDir === canonicalPath(next.packageDir)) continue
-        rejected.push(`profile resolution: replacing ${JSON.stringify(name)} requires a process restart`)
-        continue
-      }
-      if (next === undefined
-        || !sameResolution(current.packageDir, next.packageDir)
-        || (current.scope === 'installation' && !sameResolution(current.declarer, next.declarer))
-        || (current.scope === 'installation' && current.version !== next.version)
-        || current.scope !== next.scope) {
+      const installation = current.scope === 'installation'
+      const scope = next?.scope === current.scope
+      const directory = next !== undefined && (installation
+        ? sameResolution(current.packageDir, next.packageDir)
+        : current.realDir === canonicalPath(next.packageDir))
+      const declarer = next !== undefined && (!installation || sameResolution(current.declarer, next.declarer))
+      const version = next !== undefined && (!installation || current.version === next.version)
+      if (!acceptsDshProfileMapping(installation, next !== undefined, scope, directory, declarer, version)) {
         rejected.push(`profile resolution: replacing ${JSON.stringify(name)} requires a process restart`)
       }
     }
     const localPackageNames = new Set(successor.localPackageNames)
     for (const name of localPackageNames) {
-      if (!this.current.localPackageNames.has(name) && this.current.entries.has(name)) {
+      if (!acceptsDshProfileLocalName(this.current.localPackageNames.has(name), this.current.entries.has(name))) {
         rejected.push(`profile resolution: overriding ${JSON.stringify(name)} locally requires a process restart`)
       }
     }

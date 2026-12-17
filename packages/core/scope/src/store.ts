@@ -1,3 +1,4 @@
+import { dshReleaseScopeEntry } from '@deepseek-ai/cordis'
 /**
  * Shared insertion-ordered storage and effect ownership for scope-aware registries.
  *
@@ -46,10 +47,12 @@ export class NamedEntries<V> implements EntryValues<V> {
     data.set(name, value)
     let active = true
     return () => {
-      if (!active) return
+      // Native Map identity binds the borrowed iterator to its owning generation.
+      const action = dshReleaseScopeEntry(active && data.has(name), this.data === data, Math.max(0, data.size - 1))
+      if (action === 0n) return
       active = false
       data.delete(name)
-      if (data.size === 0 && this.data === data) this.data = new Map()
+      if (action === 2n) this.data = new Map()
     }
   }
 
@@ -125,10 +128,12 @@ export class AnonymousEntries<V> implements EntryValues<V> {
     data.set(key, value)
     let active = true
     return () => {
-      if (!active) return
+      // Native Map identity binds the borrowed iterator to its owning generation.
+      const action = dshReleaseScopeEntry(active && data.has(key), this.data === data, Math.max(0, data.size - 1))
+      if (action === 0n) return
       active = false
       data.delete(key)
-      if (data.size === 0 && this.data === data) this.data = new Map()
+      if (action === 2n) this.data = new Map()
     }
   }
 
@@ -161,6 +166,13 @@ export class ScopedLayers<L extends ScopeLayer> {
   readonly global: L
 
   private readonly scoped = new Map<ScopeKey, L>()
+
+  private releaseLayer(scope: ScopeKey, layer: L): boolean {
+    // An undo can notify native observers. A replacement layer is never
+    // reclaimed using the old generation's empty-layer observation.
+    const remaining = layer.isEmpty() ? 0 : 1
+    return dshReleaseScopeEntry(true, this.scoped.get(scope) === layer, remaining) === 2n
+  }
 
   constructor(
     private readonly createLayer: (scope: ScopeKey | undefined) => L,
@@ -250,13 +262,13 @@ export class ScopedLayers<L extends ScopeLayer> {
       try {
         undo = action(layer)
       } catch (error) {
-        if (scope !== undefined && created && layer.isEmpty()) this.scoped.delete(scope)
+        if (scope !== undefined && created && this.releaseLayer(scope, layer)) this.scoped.delete(scope)
         throw error
       }
 
       yield () => {
         undo()
-        if (scope !== undefined && layer.isEmpty()) this.scoped.delete(scope)
+        if (scope !== undefined && this.releaseLayer(scope, layer)) this.scoped.delete(scope)
         if (notify) this.onChange()
       }
       if (notify) this.onChange()

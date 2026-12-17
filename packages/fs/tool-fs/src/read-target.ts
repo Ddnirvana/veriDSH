@@ -3,7 +3,7 @@
  * @module @deepseek-ai/dsh-tool-fs/src/read-target
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Context, resolveReadTarget } from '@deepseek-ai/cordis'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
@@ -46,8 +46,9 @@ export async function resolveRegularReadTarget(
   files: CallFiles,
   exec: ToolExecution,
   requestedPath: string,
+  roots: readonly string[] = [],
 ): Promise<{ target: FsTarget; info: FsInfo }> {
-  const target = await files.fs.resolve(requestedPath, files.resolveOptions)
+  const target = await resolveReadTarget(ctx[Context.root].fiber._disposables.runtime, files.fs, requestedPath, files.resolveOptions, roots)
   const info = requireRegularReadTarget(ctx, target, await files.fs.stat(target, exec.signal), exec)
   return { target, info }
 }

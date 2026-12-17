@@ -1,3 +1,4 @@
+import { OverlayFields, PatchOwners, profilePlan } from '@deepseek-ai/cordis'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type { Dict } from '@deepseek-ai/cosmokit'
 import { applyChanges, detach, flatten, type Journal, place } from './journal.ts'
@@ -70,21 +71,31 @@ const FILE: EntryOwner.File = { type: 'file' }
 
 /** Where every entry and key of a patched tree comes from. */
 export class PatchIndex {
+  private readonly resolved = new PatchOwners<EntryOwner>()
+  // A field override can now outlive an embedded declaration. Separate
+  // the lookups so whole-row precedence cannot mask the last field writer.
+  private readonly fields = new PatchOwners<EntryOwner.Patch>()
   constructor(
-    private owners: Map<string, EntryOwner.File | EntryOwner.Embedded>,
-    private keys: Map<string, Map<string, number>>,
-  ) {}
+    owners: Map<string, EntryOwner.File | EntryOwner.Embedded>,
+    keys: Map<string, Map<string, number>>,
+  ) {
+    // Only surviving rows have authority after group replacement.
+    for (const [id, owner] of owners) {
+      this.resolved.record(id, null, owner)
+      for (const [field, index] of keys.get(id) ?? []) this.fields.record(id, field, { type: 'patch', index })
+    }
+  }
 
   /** Owner of the entry as a whole. */
   entry(id: string | null) {
     if (id === null) return FILE
-    return this.owners.get(id) ?? FILE
+    const owner = this.resolved.read(id, null)
+    return owner?.type === 'embedded' ? owner : FILE
   }
 
   /** Owner of one key of an entry. */
   key(id: string, key: string): EntryOwner {
-    const index = this.keys.get(id)?.get(key)
-    return index === undefined ? this.entry(id) : { type: 'patch', index }
+    return this.fields.read(id, key) ?? this.entry(id)
   }
 
   fileOwned(id: string, key: string | null) {
@@ -133,13 +144,26 @@ export function applyPatches(data: EntryOptions[], patches: PatchOptions[] | und
 
   mount(data, FILE)
 
+  // Independent leaf overrides can share a transaction. Flush before
+  // touching the same row again or mounting a graph that reads live fields.
+  let fields = new OverlayFields()
+  const pending = new Set<string>()
+  function flush() {
+    if (!pending.size) return
+    fields.finish()
+    fields = new OverlayFields()
+    pending.clear()
+  }
+
   patches?.forEach((patch, index) => {
     const { id, insert, name, ...overrides } = patch
     const target = id ? entries.get(id) : undefined
 
+    const route = profilePlan.patch(!id ? 0 : !target ? 1 : target.group ? 3 : 2, !!insert, !name || name === target?.name)
     if (insert) {
-      if (id && !target) return warn('patch insert: entry %C not found', id)
-      if (target && !target.group) return warn('patch insert: entry %C is not a group', id)
+      flush()
+      if (route === 4) return warn('patch insert: entry %C not found', id)
+      if (route === 5) return warn('patch insert: entry %C is not a group', id)
       const clone = structuredClone(insert)
       if (target) {
         if (!Array.isArray(target.config)) target.config = []
@@ -151,23 +175,34 @@ export function applyPatches(data: EntryOptions[], patches: PatchOptions[] | und
       return
     }
 
-    if (!id) return warn('patch: id is required for non-insert patches')
-    if (!target) return warn('patch: entry %C not found', id)
-    if (name && name !== target.name) {
+    if (route === 3 || !id) return warn('patch: id is required for non-insert patches')
+    if (route === 4 || !target) return warn('patch: entry %C not found', id)
+    if (route === 6) {
       return warn('patch: name mismatch for %C (expected %C, got %C), skipping', id, target.name, name)
     }
+
+    const structural = !!target.group || 'group' in overrides
+    if (structural || pending.has(id) || pending.size >= 32) flush()
 
     // the entries of a group config the patch replaces go away with it
     if ('config' in overrides && target.group && Array.isArray(target.config)) {
       unmount(target.config)
     }
 
+    // Publish the field set before mounting subtrees that later patches can extend.
+    if ('config' in overrides && (overrides.group ?? target.group) && Array.isArray(overrides.config)) {
+      ensureIds(overrides.config, id => entries.has(id))
+    }
+    pending.add(id)
+    fields.next(patch)
     const overridden = keys.get(id) ?? new Map<string, number>()
     keys.set(id, overridden)
     for (const [key, value] of Object.entries(overrides)) {
-      target[key] = value
+      fields.write(target, key, value)
       overridden.set(key, index)
     }
+
+    if (structural) flush()
 
     // entries of a group config the patch supplies can be patched in turn
     if ('config' in overrides && target.group && Array.isArray(target.config)) {
@@ -178,7 +213,11 @@ export function applyPatches(data: EntryOptions[], patches: PatchOptions[] | und
     }
   })
 
-  return { data, index: new PatchIndex(owners, keys) }
+  flush()
+  // Plain composition consumes only data. Materialize verified ownership on
+  // the first index read from this immutable pair of maps.
+  let index: PatchIndex | undefined
+  return { data, get index() { return index ??= new PatchIndex(owners, keys) } }
 }
 
 /**

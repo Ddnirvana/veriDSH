@@ -1,3 +1,4 @@
+import {pendingScope,ownAccessor,stagedRoot,registerRealm,visibleRealm,occupiedServiceError} from "./verified/profile-scope.ts"
 import { defineProperty, isNullable } from '@deepseek-ai/cosmokit'
 import type { Dict } from '@deepseek-ai/cosmokit'
 import { Context } from './context.ts'
@@ -186,6 +187,12 @@ export class ReflectService {
   /** Proxy traps implementing service resolution for every context object. */
   static handler: ProxyHandler<Context> = {
     get: (target, prop, ctx: Context) => {
+      // Vitest probes for a React marker even on ordinary Cordis contexts.
+      if (prop === "$$typeof" && !Reflect.has(target, prop) && !target.reflect.props[prop]) return undefined
+      if (typeof prop==="string" && prop!=="root") {
+        const candidate=stagedRoot(ctx,prop)
+        if (candidate) return Reflect.get(candidate,prop,candidate)
+      }
       if (isSpecialProperty(prop)) {
         return Reflect.get(target, prop, ctx)
       }
@@ -196,7 +203,7 @@ export class ReflectService {
       const error = createAccessError(`cannot get property "${prop}" without inject`)
 
       try {
-        const def = target.reflect.props[prop]
+        const def = ctx.reflect.props[prop]
         if (def?.type === 'accessor') {
           return def.get.call(ctx, ctx[symbols.receiver], error)
         }
@@ -217,12 +224,16 @@ export class ReflectService {
     },
 
     set: (target, prop, value, ctx: Context) => {
+      if (typeof prop==="string" && prop!=="root") {
+        const candidate=stagedRoot(ctx,prop)
+        if (candidate) return Reflect.set(candidate,prop,value,candidate)
+      }
       if (isSpecialProperty(prop)) {
         return Reflect.set(target, prop, value, ctx)
       }
 
       const error = createAccessError(`cannot set property "${prop}" without provide`)
-      const def = target.reflect.props[prop]
+      const def = ctx.reflect.props[prop]
       if (!def) {
         if (!ctx.fiber.runtime) return Reflect.set(target, prop, value, ctx)
         throw enhanceAccessError(error)
@@ -252,9 +263,11 @@ export class ReflectService {
   }
 
   /** Service implementations, keyed by isolation label. */
-  public store: Dict<Impl, symbol> = Object.create(null)
+  get store(): Dict<Impl,symbol> {return pendingScope(this.ctx)?.services ?? this._liveServices}
+  private readonly _liveServices: Dict<Impl, symbol> = Object.create(null)
   /** Declared context properties (services and accessors), by name. */
-  public props: Dict<Property> = Object.create(null)
+  get props(): Dict<Property> {return pendingScope(this.ctx)?.properties ?? this._liveProperties}
+  private readonly _liveProperties: Dict<Property> = Object.create(null)
   private _implCounter = 0
 
   constructor(public ctx: Context) {
@@ -284,7 +297,7 @@ export class ReflectService {
   _getImpl(name: string, strict = true) {
     const key = this.ctx[symbols.isolate][name]
     const impl = key && this.store[key]
-    if (!impl) return
+    if (!impl || !visibleRealm(this.ctx,impl.ctx,impl.name,key,impl.isolate)) return
     if (strict && impl.ctx.fiber.state !== FiberState.ACTIVE) return
     return impl
   }
@@ -332,9 +345,10 @@ export class ReflectService {
 
       this.ctx[symbols.root][symbols.isolate][name] ??= Symbol(name)
       const key = this.ctx[symbols.isolate][name]
+      registerRealm(this.ctx,name,key)
       const impl: Impl = { uid: ++this._implCounter, name, value, ctx: this.ctx, check, isolate: key, dependents: new Set() }
       if (this.store[key]) {
-        throw new Error(`service "${name}" has been registered at <${this.store[key].ctx.fiber.name}>`)
+        throw occupiedServiceError(name, this.store[key].ctx)
       }
       this.store[key] = impl
       this.ctx.fiber.provisions.add(impl)
@@ -366,8 +380,10 @@ export class ReflectService {
    * @param filter — restricts notification to matching isolation scopes.
    */
   notify(names: string[], filter = (ctx: Context, name: string) => ctx[symbols.isolate][name] === this.ctx[symbols.isolate][name]) {
+    const stage=pendingScope(this.ctx)
     for (const runtime of this.ctx.registry.values()) {
       for (const fiber of runtime.fibers) {
+        if (stage && pendingScope(fiber.ctx)!==stage) continue
         let hasUpdate = false
         for (const name of names) {
           if (!(name in fiber.inject)) continue
@@ -398,8 +414,9 @@ export class ReflectService {
       if (name in this.props) {
         throw new Error(`property "${name}" is already declared as ${this.props[name].type}`)
       }
-      this.props[name] = { type: 'accessor', ...options }
-      return () => delete this.props[name]
+      const property = ownAccessor(this.ctx, { type: 'accessor', ...options } as const)
+      this.props[name] = property
+      return () => {if (this.props[name] === property) delete this.props[name]}
     }, `ctx.accessor(${JSON.stringify(name)})`)
   }
 

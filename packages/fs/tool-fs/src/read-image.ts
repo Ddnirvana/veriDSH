@@ -12,6 +12,7 @@
  * @module @deepseek-ai/dsh-tool-fs/src/read-image
  */
 
+import { lstat } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { AttachmentError, type AttachmentId } from '@deepseek-ai/dsh-attachment'
@@ -289,6 +290,9 @@ function saveFailureDetail(error: AttachmentError, attachments: AttachmentStore,
  * @param selection - the plugin's selection of each call's files.
  */
 export function applyReadImageTool(ctx: Context, selection: CallFileSelection): void {
+  // Only the exact immutable object just issued by this attachment store
+  // can be reread outside the workspace. Never authorize its parent directory.
+  const issued = new Map<string, { owner: unknown; dev: bigint; ino: bigint; ctime: bigint }>()
   ctx.tools.register(defineTool({
     name: 'read_image',
     description: 'Read a PNG/JPEG/WebP/GIF file and return the image itself. '
@@ -343,7 +347,15 @@ export function applyReadImageTool(ctx: Context, selection: CallFileSelection): 
       await assertImageCapableRoute(ctx, exec, args.file_path)
 
       const files = await selection.files(exec)
-      const { target, info } = await resolveRegularReadTarget(ctx, files, exec, args.file_path)
+      const roots: string[] = []
+      const receipt = issued.get(args.file_path)
+      if (receipt && exec.host === undefined && receipt.owner === exec.agent?.session.id) {
+        const now = await lstat(args.file_path, { bigint: true })
+        if (now.isFile() && now.dev === receipt.dev && now.ino === receipt.ino && now.ctimeNs === receipt.ctime) {
+          roots.push(args.file_path)
+        }
+      }
+      const { target, info } = await resolveRegularReadTarget(ctx, files, exec, args.file_path, roots)
 
       // The tool result is one message carrying one image, so the per-message
       // aggregate bound applies beside the per-image bound.
@@ -366,6 +378,17 @@ export function applyReadImageTool(ctx: Context, selection: CallFileSelection): 
         throw saveFailure(error, attachments, {
           displayPath: target.displayPath, extension, mediaType, sniffed: declared === undefined,
         })
+      }
+      const stored = exec.host === undefined ? attachments.imageHostPath?.(ref) : undefined
+      if (stored && ctx.fs.processPathFromHostPath?.(stored) === stored) {
+        const now = await lstat(stored, { bigint: true }).catch(() => undefined)
+        if (now?.isFile()) {
+          if (issued.size >= 4096) {
+            const oldest = issued.keys().next()
+            if (!oldest.done) issued.delete(oldest.value)
+          }
+          issued.set(stored, { owner: exec.agent?.session.id, dev: now.dev, ino: now.ino, ctime: now.ctimeNs })
+        }
       }
       ctx.emit('fs/observed', target, { kind: 'present', version: info.version }, exec)
       const value: ImageReadValue = {

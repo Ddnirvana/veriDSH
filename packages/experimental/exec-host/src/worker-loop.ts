@@ -14,7 +14,7 @@ import type { Script } from 'node:vm'
 import type { MessagePort } from 'node:worker_threads'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import {
-  fileOperation, fileOperationError, fileOperations,
+  fileAuthority, fileOperation, fileOperationError, fileOperations,
   type FileOperationRequest, type FileOperationResults,
 } from '@deepseek-ai/dsh-util-file-operations'
 import type { ThrownFields } from './protocol.ts'
@@ -374,6 +374,8 @@ export function runWorker(port: MessagePort): WorkerErrorHandlers {
           track(setInterval(callback, delay, ...values)),
         clearTimeout: clear,
         clearInterval: clear,
+        // The serialized file publisher needs only a digest capability.
+        crypto: { subtle: { digest: globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle) } },
         queueMicrotask, Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, structuredClone, AbortController,
         AbortSignal: new Proxy(AbortSignal, {
           get: (target, key, receiver): unknown => key === 'timeout' ? timeout : Reflect.get(target, key, receiver),
@@ -406,7 +408,8 @@ export function runWorker(port: MessagePort): WorkerErrorHandlers {
           return (async function* () { yield await Promise.resolve(text) })()
         },
       }
-      const env: RunContext = {
+      const env: RunContext & { authority: typeof fileAuthority } = {
+        authority: fileAuthority,
         fs: fenced, files, path, cwd: process.cwd(), platform: process.platform, sandbox, signal, limits,
         ...ripgrep === undefined ? {} : { ripgrep },
         exec: (argv, options) => request(id => ({

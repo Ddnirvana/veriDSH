@@ -143,7 +143,7 @@ class Hmr extends Service {
         return partialReload()
       }
 
-      for (const entry of loader.entries()) {
+      for (const entry of loader.activeEntries()) {
         const include = entry.subtree as Include | undefined
         if (include?.filename !== filename && include?.filename !== configuredFilename) continue
         // A rejected refresh reports unsaved runtime changes; Include keeps its running tree.
@@ -258,7 +258,7 @@ class Hmr extends Service {
     // Build a map of plugin names per config tree URL.
     // Plugin entry files are treated as atomic reload units.
     const nameMap: Dict<Set<string>> = Object.create(null)
-    for (const entry of this.ctx.loader.entries()) {
+    for (const entry of this.ctx.loader.activeEntries()) {
       (nameMap[entry.parent.tree.ctx.baseUrl!] ??= new Set()).add(entry.options.name)
     }
 

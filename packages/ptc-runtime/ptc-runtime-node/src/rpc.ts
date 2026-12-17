@@ -22,6 +22,10 @@ export function createProcessRpc<Remote extends object, Local extends object>(
   functions: Local,
   eventNames: (keyof Remote)[],
   failure: (error: Error, kind: 'io' | 'closed' | 'protocol') => void,
+  policy?: {
+    fits(used: number, added: number, limit: number): boolean
+    starts(prior: number, count: number, first?: number): boolean
+  },
 ): BirpcReturn<Remote, Local> {
   const fail = (error: unknown, kind: 'io' | 'closed' | 'protocol'): void => {
     if (rpc.$closed) return
@@ -40,7 +44,10 @@ export function createProcessRpc<Remote extends object, Local extends object>(
     post: (line: string) => {
       // A binding can settle after the endpoint closes; the Writable owns already queued bytes.
       if (rpc.$closed) return
-      if (stream.writableLength + Buffer.byteLength(line) > maxMessageBytes) fail(new Error(`control output exceeds ${maxMessageBytes} queued bytes`), 'protocol')
+      const bytes = Buffer.byteLength(line)
+      const fits = policy?.fits(stream.writableLength, bytes, maxMessageBytes)
+        ?? stream.writableLength + bytes <= maxMessageBytes
+      if (!fits) fail(new Error(`control output exceeds ${maxMessageBytes} queued bytes`), 'protocol')
       else stream.write(line)
     },
     deserialize: (line: string) => {
@@ -59,9 +66,13 @@ export function createProcessRpc<Remote extends object, Local extends object>(
   let size = 0
   const buffer = (part: Buffer): void => {
     // Every message is a JSON object; another release's length-prefixed frame would otherwise wait for a newline.
-    if (size === 0 && part.length > 0 && part[0] !== 0x7b) throw new Error('control message is not a JSON object; the Node bootstrap may be from another release')
+    // The parent supplies the checked admission policy. The child keeps
+    // its native connection and needs no new Wasm instance.
+    const starts = policy?.starts(size, part.length, part[0]) ?? (size !== 0 || part.length === 0 || part[0] === 0x7b)
+    if (!starts) throw new Error('control message is not a JSON object; the Node bootstrap may be from another release')
+    const fits = policy?.fits(size, part.length, maxMessageBytes) ?? size + part.length <= maxMessageBytes
+    if (!fits) throw new Error(`RPC message exceeds ${maxMessageBytes} bytes`)
     size += part.length
-    if (size > maxMessageBytes) throw new Error(`RPC message exceeds ${maxMessageBytes} bytes`)
     parts.push(part)
   }
   stream.on('data', (chunk: Buffer) => {

@@ -616,3 +616,5 @@ export type { ToolStep } from './step.ts'
 export type { AgentToolRegistry } from './agent-tools.ts'
 export type { NativeToolRegistry } from './native-registry.ts'
 export { ToolsService as ToolRuntime }
+
+export { mcpObjectExecutor } from './mcp-arguments.ts'

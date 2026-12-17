@@ -1,3 +1,4 @@
+import { DshManifestRefresh } from '@deepseek-ai/cordis'
 /** Package metadata resolved through one runtime interception. */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -58,6 +59,7 @@ function readPackage(dir: string, fallbackName: string): PluginPackage | undefin
 
 /** Package lookup shared by metadata consumers in one profile process. */
 export class PluginPackages extends Service {
+  private readonly resolutionGeneration = new DshManifestRefresh()
   private packages = new Map<string, PluginPackage | undefined>()
   private readonly interception: RuntimeInterception | undefined
   private disposeWorkerResolution: (() => void) | undefined
@@ -70,7 +72,9 @@ export class PluginPackages extends Service {
     const interception = installRuntimeInterception(config.resolution)
     this.disposeWorkerResolution = registerWorkerResolution(config.resolution)
     this.interception = interception
+    this.resolutionGeneration.refresh()
     ctx.effect(() => () => {
+      this.resolutionGeneration.close()
       this.disposeWorkerResolution?.()
       interception.dispose()
     }, 'profile package resolution')
@@ -89,8 +93,16 @@ export class PluginPackages extends Service {
    * @param successor - fully constructed generation accepted by {@link RuntimeInterception.replace}.
    */
   replace(successor: RuntimeResolution): void {
+    this.publishResolution(successor, this.resolutionGeneration.revision)
+  }
+
+  private publishResolution(successor: RuntimeResolution, revision: bigint): void {
     if (this.interception === undefined) throw new Error('plugin-packages: runtime resolution is not installed')
+    // An awaited computation may finish after another publication or disposal.
+    // Only the current generation can update the resolver and worker snapshot.
+    if (!this.resolutionGeneration.canPublish(revision)) throw new Error('plugin-packages: runtime resolution was replaced')
     this.interception.replace(successor)
+    this.resolutionGeneration.refresh()
     this.current = successor
     this.packages = new Map()
     this.disposeWorkerResolution?.()
@@ -107,7 +119,11 @@ export class PluginPackages extends Service {
     if (!(this.current instanceof ProfileRuntimeResolution)) {
       throw new Error('plugin-packages: the installed runtime resolution cannot be recomputed')
     }
-    this.replace(await this.current.computeLatestResolution())
+    const revision = this.resolutionGeneration.revision
+    const successor = await this.current.computeLatestResolution()
+    // Preserve the public replacement hook without allowing a stale awaited computation.
+    if (!this.resolutionGeneration.canPublish(revision)) throw new Error('plugin-packages: runtime resolution was replaced')
+    this.replace(successor)
   }
 
   /**

@@ -1,3 +1,7 @@
+import { dshLoaderFiber } from '@deepseek-ai/cordis'
+import { dshManifestNotice, dshRetireDroppedModule } from '@deepseek-ai/cordis'
+import { DshHmrLane, DshWatchLifecycle, queueDshProfileMutation, type Activity } from '@deepseek-ai/cordis'
+import { PackageReplacement, type PackageReloadGap, type ReloadFailurePolicy } from './verified-package-replacement.ts'
 /** Serialized module and profile-configuration reloads. */
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -9,7 +13,7 @@ import { FSWatcher, watch, type ChokidarOptions } from 'chokidar'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import {
-  readProfileManifest, readProfilePatches, recomposeProfile, PROFILE_PATCH_FILENAME, type RuntimeResolution,
+  readProfileManifest, readProfilePatches, runPackageProfile, PROFILE_PATCH_FILENAME, type RuntimeResolution,
 } from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import { handleError } from './error.ts'
@@ -54,6 +58,8 @@ function canonicalPath(filename: string): string {
 
 /** Module roots and watcher timing, with Chokidar deployment options. */
 export interface HmrConfig extends ChokidarOptions {
+  reloadFailurePolicy?: ReloadFailurePolicy
+
   /** Directory resolved against the owning context's base URL. */
   base?: string
   /** Module watch roots; an empty list leaves only explicit configuration watches. */
@@ -200,7 +206,7 @@ class ReloadModules {
 
   updateEntries(loader: Context['loader']): void {
     for (const [originalNamespace, { moduleNamespace }] of this.modules) {
-      for (const entry of loader.entries()) {
+      for (const entry of loader.activeEntries()) {
         if (entry.moduleNamespace === originalNamespace) entry.moduleNamespace = moduleNamespace
       }
     }
@@ -211,8 +217,31 @@ class ReloadModules {
 @Inject('loader')
 @Inject('timer')
 class Hmr extends Service {
+  private replacement:PackageReplacement|undefined
+  private retryPackageFiles=false
+  private policyOverride?:ReloadFailurePolicy
+  get reloadFailurePolicy():ReloadFailurePolicy {return this.policyOverride ?? this.config.reloadFailurePolicy ?? 'LeaveStoppedRecordFailed'}
+  set reloadFailurePolicy(policy:ReloadFailurePolicy) {this.policyOverride=policy}
+  get packageReloadGap():PackageReloadGap|undefined {return this.replacement?.gap}
+  /** Reject a package operation that would wait on its own HMR transaction. */
+  assertPackageOperationOutsideHmr(): void {
+    if (this.exclusive.owns(this.executing.getStore())) {
+      throw new Error('Package operations must run outside an HMR transaction')
+    }
+  }
+  private async retryPackage() {
+    if (this.replacement) {
+      await this.replacement.retry()
+      this.replacement=undefined
+    }
+  }
+  private async rejectPackage() {
+    await this.replacement?.reject()
+    this.replacement=undefined
+  }
   /** Cordis-compatible watcher defaults. */
   static Config: z<HmrConfig> = z.object({
+    reloadFailurePolicy:z.union(['LeaveStoppedRecordFailed','RestoreLastAccepted']).default('LeaveStoppedRecordFailed'),
     base: z.string(),
     root: z.array(String).role('table').default(['.']),
     ignored: z.array(String).role('table').default([
@@ -230,6 +259,8 @@ class Hmr extends Service {
   private readonly ownerContext: Context
   private internal: ModuleLoader
   private watcher: FSWatcher | undefined
+  private readonly watchLifecycle = new DshWatchLifecycle()
+  private cancelWatchReady: (() => void) | undefined
 
   /**
    * Changes from externals will always trigger a full reload.
@@ -252,7 +283,8 @@ class Hmr extends Service {
   /** Stashed file changes waiting to be processed */
   private stashed = new Set<string>()
   private operations: Promise<unknown> = Promise.resolve()
-  private readonly executing = new AsyncLocalStorage<boolean>()
+  private readonly executing = new AsyncLocalStorage<Activity>()
+  private readonly exclusive = new DshHmrLane()
   private applicationReady: Promise<boolean> = Promise.resolve(true)
   private closing = false
   private readonly configPaths = new Set<string>()
@@ -263,16 +295,15 @@ class Hmr extends Service {
 
   /** Serialize a caller-owned mutation with all automatic reload paths.
    * @param operation Work that must not overlap module or configuration replacement.
+   * @param signal Optional cancellation while waiting for the operation.
    * @returns The operation result after its asynchronous work completes.
    */
-  runExclusive<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.executing.getStore()) return Promise.reject(new Error('HMR transactions cannot be nested'))
-    const task = this.operations.then(async () => {
-      if (this.closing) throw new Error('HMR is disposed')
-      return this.executing.run(true, operation)
-    })
-    this.operations = task.catch(() => {})
-    return task
+  runExclusive<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this.exclusive.owns(this.executing.getStore())) return Promise.reject(new Error('HMR transactions cannot be nested'))
+    const queued = queueDshProfileMutation(this.operations, () => this.closing,
+      () => this.exclusive.run(lease => this.executing.run(lease, operation)), signal)
+    this.operations = queued.tail
+    return queued.result
   }
 
   private runReload(operation: () => Promise<void>): Promise<void> {
@@ -292,7 +323,7 @@ class Hmr extends Service {
     for (const path of paths) this.configPaths.add(path)
     try {
       const dispose = await this.executing.exit(() => watchExactConfig(
-        this.ownerContext, filename, this.config, () => this.runReload(refresh), () => this.executing.getStore() === true,
+        this.ownerContext, filename, this.config, () => this.runReload(refresh), () => this.exclusive.owns(this.executing.getStore()),
       ))
       return async () => {
         await dispose()
@@ -358,9 +389,14 @@ class Hmr extends Service {
     this.hostModules = () => host ??= mainJob === undefined ? Promise.resolve(new Set()) : loadDependencies(mainJob, new Set(), true)
     yield async () => {
       this.closing = true
-      await this.watcher?.close()
+      this.watchLifecycle.close(false)
+      try { await this.watcher?.close() }
+      finally {
+        this.watchLifecycle.seal()
+        this.cancelWatchReady?.()
+      }
       // A configuration reload may remove its own HMR entry.
-      if (!this.executing.getStore()) await this.operations
+      if (!this.exclusive.owns(this.executing.getStore())) await this.operations
       this.manifests.dispose()
     }
 
@@ -433,6 +469,9 @@ class Hmr extends Service {
       this.externals = new Set()
     }
 
+    // A close during dependency discovery retires this watcher before
+    // it can start or publish a readiness callback.
+    if (!this.watchLifecycle.mayAttach(this.externals !== undefined)) return
     this.watcher = watch(root, {
       ...this.config,
       cwd: watchBaseDir,
@@ -451,22 +490,27 @@ class Hmr extends Service {
         for (const path of batch) {
           const filename = canonicalPath(resolve(watchBaseDir, path))
           const configuredFilename = resolve(this.baseDir, path)
-          if (this.configPaths.has(filename) || this.configPaths.has(configuredFilename)) continue
-          const isManifest = basename(filename) === 'package.json' && !filename.includes(`${sep}node_modules${sep}`)
-          if (isManifest) {
-            this.manifests.invalidate(filename)
-          }
+          const configured = this.configPaths.has(filename) || this.configPaths.has(configuredFilename)
+          const isManifest = basename(filename) === 'package.json' && !filename.includes(sep + 'node_modules' + sep)
+          const refresh = dshManifestNotice(configured, isManifest, false, false)
+          if (refresh === 0) continue
+          if (refresh & 1) this.manifests.invalidate(filename)
           const url = pathToFileURL(filename).href
-          if (this.externals.has(url)) {
-            fullReload = true
-            continue
-          }
-          if (this.esmHas(url) || this.esmHas(url, 'json')) {
+          const host = this.externals.has(url)
+          const loaded = !host && (this.esmHas(url) || this.esmHas(url, 'json'))
+          // Resolver-only refresh leaves packages running. Imported source
+          // and host dependencies keep their distinct reload routes.
+          const route = dshManifestNotice(configured, isManifest, host, loaded)
+          if (route >= 6) {
             this.stashed.add(url)
             continue
           }
-          if (isManifest) continue
-          const include = [...loader.entries()].map(entry => entry.subtree as Include | undefined)
+          if (route >= 4) {
+            fullReload = true
+            continue
+          }
+          if (route !== 2) continue
+          const include = [...loader.activeEntries()].map(entry => entry.subtree as Include | undefined)
             .find(tree => tree?.filename === filename || tree?.filename === configuredFilename)
           if (include !== undefined) includes.add(include)
           else this.ctx.emit('hmr/change', url)
@@ -489,24 +533,19 @@ class Hmr extends Service {
     this.watcher.on('change', (path) => { changed.add(path); dispatch() })
 
     const ready = Promise.withResolvers<void>()
-    let readyState: 'pending' | 'resolved' | 'rejected' = root.length === 0 ? 'resolved' : 'pending'
-    if (root.length === 0) {
-      ready.resolve()
-    } else {
-      this.watcher.once('ready', () => {
-        readyState = 'resolved'
-        ready.resolve()
-      })
+    this.cancelWatchReady = () => ready.resolve()
+    const signalReady = () => {
+      if (this.watchLifecycle.ready(this.externals !== undefined)) ready.resolve()
     }
+    if (root.length === 0) signalReady()
+    else this.watcher.once('ready', signalReady)
     this.watcher.on('error', (error) => {
-      if (readyState === 'pending') {
-        readyState = 'rejected'
-        ready.reject(error)
-      } else {
-        this.ctx.logger.warn(error)
-      }
+      const intent = this.watchLifecycle.error()
+      if (intent === 2) ready.reject(error)
+      else if (intent === 3) this.ctx.logger.warn(error)
     })
-    await ready.promise
+    try { await ready.promise }
+    finally { this.cancelWatchReady = undefined }
   }
 
   /** Omit internal HMR frames from module import diagnostics.
@@ -597,7 +636,7 @@ class Hmr extends Service {
     // Build a map of plugin names per config tree URL.
     // Plugin entry files are treated as atomic reload units.
     const nameMap = new Map<string, EntryNamespaces>()
-    for (const entry of this.ctx.loader.entries()) {
+    for (const entry of this.ctx.loader.activeEntries()) {
       const baseUrl = entry.parent.tree.ctx.baseUrl
       if (baseUrl === undefined) throw new Error('HMR entry tree has no base URL')
       const names = nameMap.get(baseUrl) ?? new EntryNamespaces(this.internal, moduleUrls)
@@ -689,11 +728,11 @@ class Hmr extends Service {
     ) => {
       for (const [previousFiber, implementation] of replacements.getActiveImplementations(this.ctx, plugin, fibers)) {
         const wrapper = previousFiber.fiber.parent.registry.plugin(implementation, previousFiber.config, this.getOuterStack)
-        const fiber = wrapper.ctx.fiber
+        const fiber = dshLoaderFiber(wrapper, wrapper.ctx.fiber, 'lifecycle')
         if (previousFiber.entry !== undefined) {
           fiber.entry = previousFiber.entry
           // Like Loader activation, store the registry wrapper; identity checks compare `.ctx.fiber`.
-          previousFiber.entry.fiber = wrapper
+          previousFiber.entry.fiber = dshLoaderFiber(wrapper, fiber, 'store')
         }
         activated.push(fiber)
       }
@@ -829,7 +868,7 @@ class Hmr extends Service {
   private async planReplacement(stale: ReadonlySet<string>, roots: readonly string[]): Promise<ReplacementPlan> {
     const importers = await this.moduleGraph()
     const host = await this.hostModules()
-    const managed = new Set(this.ctx.loader.entries())
+    const managed = new Set(this.ctx.loader.activeEntries())
     const plan: ReplacementPlan = {
       pending: [], evicted: new Set(), manifests: new Set(), plugins: new Set(), fibers: new Set(),
     }
@@ -885,11 +924,14 @@ class Hmr extends Service {
    */
   private async stopPlanned(plan: ReplacementPlan): Promise<void> {
     for (const manifest of plan.manifests) this.manifests.invalidate(manifest)
-    this.evict(plan.evicted)
+    if (plan.fibers.size) this.replacement=new PackageReplacement(
+      this.ctx, plan.fibers, ()=>this.evict(plan.evicted),this.reloadFailurePolicy)
+    else this.evict(plan.evicted)
     // Deleting the runtime stops its fibers without the Loader recording the entries as disabled.
     for (const plugin of plan.plugins) this.ctx.registry.delete(plugin)
     // Cordis contains disposal failures in the fiber, which logs them.
     await Promise.allSettled([...plan.fibers].map(fiber => fiber.await()))
+    this.replacement?.withdrawn()
   }
 
   /**
@@ -904,7 +946,7 @@ class Hmr extends Service {
     const host = new Set(await this.hostModules())
     const urls = this.profileModules(dropped).filter((url) => {
       const filename = fileURLToPath(url)
-      return !host.has(url) && ![...kept].some(dir => filename.startsWith(dir))
+      return dshRetireDroppedModule(true, [...kept].some(dir => filename.startsWith(dir)), host.has(url))
     })
     for (const url of urls) for (const manifest of packageManifests(url, dropped)) this.manifests.invalidate(manifest)
     this.evict(urls)
@@ -935,65 +977,86 @@ class Hmr extends Service {
    * replacement plugin that fails to load or start, whose previous code no longer runs.
    */
   async reconcileProfile(requiredIds: readonly string[] = []): Promise<ProfileReconciliation> {
-    if (this.executing.getStore() !== true) throw new Error('HMR profile reconciliation must run inside runExclusive')
+    if (!this.exclusive.owns(this.executing.getStore())) throw new Error('HMR profile reconciliation must run inside runExclusive')
     const profile = this.ownerContext.get('profileContext')
     if (profile === undefined) throw new Error('HMR profile reconciliation requires profileContext')
-    // Entries this recomposition stops start again, and fail it when they cannot.
-    const running = [...this.ctx.loader.entries()].filter(entry => entry.fiber?.state === FiberState.ACTIVE)
-    // Read while the packages are still on disk, so a removed link's target is known in its real spellings.
-    const mapped = mappedDirectories(this.ownerContext.get('pluginPackages')?.resolution)
-    let comparison: ProfileComparison | undefined
-    let comparedAt = 0
-    let pending: PendingModule[] = []
-    try {
-      const patches = readProfilePatches('dsh', profile)
-      comparedAt = this.files.now()
-      // A failed comparison keeps every record, so the next recomposition compares the same modules again.
-      comparison = await this.contained('comparing loaded modules with disk', () => {
-        const roots = profileRoots(profile.dir)
-        return Promise.resolve({ roots, ...this.files.compare(this.profileModules(roots)) })
-      }, undefined)
-      // Changed modules stay stale until replaced, including when the generation cannot be applied.
-      pending = [...comparison?.stale ?? []].map(url => ({ url, reason: 'module-comparison' }))
-      const compared = comparison
-      const unavailable = !this.hasEsmCache()
-      if (!unavailable && compared !== undefined && pending.length > 0) {
-        pending = await this.contained('planning module replacement', async () => {
-          const plan = await this.planReplacement(compared.stale, compared.roots)
-          await this.stopPlanned(plan)
-          return plan.pending
-        }, pending)
-      }
-      // Modules that failed to link or evaluate, or that a failed import left unevaluated, are evicted, so the
-      // recomposition retries failed imports against a corrected file or a dependency installed since.
-      await this.contained('expiring failed imports', () => {
-        // Without an ES module cache no failed module is known.
-        if (unavailable) return
-        const roots = compared?.roots ?? [realpathSync(profile.dir) + sep]
-        // A dependency installed since the failed import can sit in a directory Node recorded as having no manifest.
-        for (const root of roots) this.manifests.invalidate(join(root, 'package.json'))
-        // Node keeps these modules in its cache.
-        this.evict(this.profileModules(roots).filter((url) => {
-          const job = this.esmJob(url)
-          return job !== undefined && namespaceOf(job) === undefined
-        }))
-      }, undefined)
-      const result = await recomposeProfile(this.ownerContext[Context.root], patches, 'dsh', { requiredIds, running })
-      const restartReason = compared === undefined || unavailable ? 'module-comparison' : result.restartReason
-      return { warnings: result.warnings, pending, ...restartReason === undefined ? {} : { restartReason } }
-    } finally {
-      const recorded = comparison
-      await this.contained('evicting dropped packages', () => {
-        const kept = mappedDirectories(this.ownerContext.get('pluginPackages')?.resolution)
-        return this.evictDropped([...mapped].filter(dir => !kept.has(dir)), kept)
-      }, undefined)
-      await this.contained('recording loaded module files', () => {
-        if (recorded === undefined) return
-        // Identities read before replacement keep writes made since then detectable.
-        const urls = this.profileModules(recorded.roots)
-        this.files.observe(urls, { seen: recorded.seen, retained: new Set(pending.map(({ url }) => url)), at: comparedAt })
-      }, undefined)
-    }
+    return this.reconcilePackage(profile,requiredIds,readProfilePatches('dsh',profile))
+  }
+  private reconcilePackage(profile:Parameters<typeof readProfilePatches>[1],
+    requiredIds:readonly string[],patches:ReturnType<typeof readProfilePatches>):Promise<ProfileReconciliation> {
+    return runPackageProfile(this.ownerContext[Context.root],patches,
+      input => this.runExclusive(()=>this.reconcilePackage(profile,requiredIds,input)),async (compose)=>{
+        await this.retryPackage()
+        // Entries this recomposition stops start again, and fail it when they cannot.
+        const running = [...this.ctx.loader.activeEntries()].filter(entry => entry.fiber?.state === FiberState.ACTIVE)
+        // Read while the packages are still on disk, so a removed link's target is known in its real spellings.
+        const mapped = mappedDirectories(this.ownerContext.get('pluginPackages')?.resolution)
+        let comparison: ProfileComparison | undefined
+        let comparedAt = 0
+        let pending: PendingModule[] = []
+        try {
+          comparedAt = this.files.now()
+          // A failed comparison keeps every record, so the next recomposition compares the same modules again.
+          comparison = await this.contained('comparing loaded modules with disk', () => {
+            const roots = profileRoots(profile.dir)
+            return Promise.resolve({ roots, ...this.files.compare(this.profileModules(roots)) })
+          }, undefined)
+          // Changed modules stay stale until replaced, including when the generation cannot be applied.
+          pending = [...comparison?.stale ?? []].map(url => ({ url, reason: 'module-comparison' }))
+          const compared = comparison
+          const unavailable = !this.hasEsmCache()
+          if (!unavailable && compared !== undefined && pending.length > 0) {
+            const plan=await this.contained('planning module replacement',()=>this.planReplacement(compared.stale,compared.roots),undefined)
+            if (plan) {
+              await this.stopPlanned(plan)
+              pending=plan.pending
+            }
+          }
+          // Modules that failed to link or evaluate, or that a failed import left unevaluated, are evicted, so the
+          // recomposition retries failed imports against a corrected file or a dependency installed since.
+          await this.contained('expiring failed imports', () => {
+            // Without an ES module cache no failed module is known.
+            if (unavailable) return
+            const roots = compared?.roots ?? [realpathSync(profile.dir) + sep]
+            // A dependency installed since the failed import can sit in a directory Node recorded as having no manifest.
+            for (const root of roots) this.manifests.invalidate(join(root, 'package.json'))
+            // Node keeps these modules in its cache.
+            this.evict(this.profileModules(roots).filter((url) => {
+              const job = this.esmJob(url)
+              return job !== undefined && namespaceOf(job) === undefined
+            }))
+          }, undefined)
+          const result = await compose({ requiredIds,running },!!this.replacement || this.retryPackageFiles)
+          const restartReason = compared === undefined || unavailable ? 'module-comparison' : result.restartReason
+          if (result.restartReason) await this.rejectPackage()
+          else {
+            this.replacement?.accept()
+            this.replacement=undefined
+            this.retryPackageFiles=false
+          }
+          return { warnings: result.warnings, pending, ...restartReason === undefined ? {} : { restartReason } }
+        } catch (error) {
+          if (this.replacement && this.replacement.gap.phase!=='recovery-failed') {
+            this.retryPackageFiles=true
+            if (this.replacement.policy==='RestoreLastAccepted') pending=[...comparison?.stale ?? []].map(url=>({ url,reason:'module-comparison' }))
+            try {await this.rejectPackage()}
+            catch (recovery) {throw new AggregateError([error,recovery],'Package reload and recovery failed',{ cause:error })}
+          }
+          throw error
+        } finally {
+          const recorded = comparison
+          await this.contained('evicting dropped packages', () => {
+            const kept = mappedDirectories(this.ownerContext.get('pluginPackages')?.resolution)
+            return this.evictDropped([...mapped].filter(dir => !kept.has(dir)), kept)
+          }, undefined)
+          await this.contained('recording loaded module files', () => {
+            if (recorded === undefined) return
+            // Identities read before replacement keep writes made since then detectable.
+            const urls = this.profileModules(recorded.roots)
+            this.files.observe(urls, { seen: recorded.seen, retained: new Set(pending.map(({ url }) => url)), at: comparedAt })
+          }, undefined)
+        }
+      })
   }
 }
 

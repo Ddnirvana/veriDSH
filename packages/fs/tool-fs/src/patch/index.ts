@@ -25,14 +25,14 @@ export async function executePatch(
   ctx: Context, files: CallFiles, sandbox: FsSandboxController, exec: ToolExecution, request: PatchExecutionRequest,
 ): Promise<PatchExecutionReport> {
   let plan
-  try { plan = await planPatch(files, sandbox, request) } catch (error) {
+  try { plan = await planPatch(ctx, exec, files, sandbox, request) } catch (error) {
     if (!(error instanceof PatchParseError)) throw error
     return { phase: 'syntax', failure: { code: 'PATCH_SYNTAX', message: error.message } }
   }
   const [first, ...rest] = [
     ...plan.refusals,
-    ...await preflightPatch(ctx, files, sandbox, exec, request.policy, plan.operations),
+    ...await preflightPatch(ctx, files, sandbox, exec, request.policy, plan.operations.filter(op => !plan.denied?.has(op.record.index))),
   ].sort((left, right) => left.operation.index - right.operation.index)
   if (first !== undefined) return { phase: 'preflight', refusals: [first, ...rest] }
-  return commitPatch(ctx, files.fs, sandbox, exec, request.policy, plan.operations)
+  return commitPatch(ctx, files.fs, sandbox, exec, request.policy, plan.operations, plan.denied)
 }

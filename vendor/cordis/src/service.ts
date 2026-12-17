@@ -1,3 +1,4 @@
+import {profileVisible,visibleRealm} from "./verified/profile-scope.ts"
 import { defineProperty, isNullable } from '@deepseek-ai/cosmokit'
 import { Context } from './context.ts'
 import { locate } from './reflect.ts'
@@ -62,7 +63,10 @@ export abstract class Service<out T = never> {
   }
 
   protected [symbols.filter](ctx: Context) {
-    return ctx[symbols.isolate][this.name] === this.ctx[symbols.isolate][this.name]
+    const requested=ctx[symbols.isolate][this.name]
+    const provided=this.ctx[symbols.isolate][this.name]
+    if (requested===undefined || provided===undefined) return requested===provided && profileVisible(ctx,this.ctx)
+    return visibleRealm(ctx,this.ctx,this.name,requested,provided)
   }
 
   protected [symbols.extend](props?: any) {

@@ -1,3 +1,4 @@
+import { dshGitBuildKey, dshPlainApprovalNode, dshPendingBuildKey, dshRecordBuildKey, dshApproveBuildKeys } from '@deepseek-ai/cordis'
 /** Approve pnpm's pending dependency scripts in the current profile's workspace settings. */
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -10,9 +11,6 @@ const UNDECIDED_BUILD = 'set this to true or false'
 
 /** Where a non-interactive run names the build scripts it skipped. */
 const IGNORED_BUILDS = /\bIgnored build scripts: (.+)/
-
-/** The `allowBuilds` key pnpm suggests when it refuses to prepare a git-hosted package; a subdirectory key can contain spaces. */
-const GIT_DEP_PREPARE = /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED[\s\S]*?^allowBuilds:\r?\n[ \t]+(.+?): true$/m
 
 /**
  * Whether an `allowBuilds` key names a git URL that carries a credential: a password, or any user name over HTTP(S).
@@ -38,15 +36,15 @@ async function readPolicy(dir: string) {
   const builds = document.get('allowBuilds')
   if (builds !== undefined && !isMap(builds)) throw new Error('allowBuilds must be a YAML mapping')
   visit(builds ?? null, (_key, node) => {
-    if (isAlias(node) || (isNode(node) && 'anchor' in node && node.anchor)) {
+    if (!dshPlainApprovalNode(isAlias(node), !!(isNode(node) && 'anchor' in node && node.anchor))) {
       throw new Error('allowBuilds must not contain YAML anchors or aliases')
     }
   })
   const keys = isMap(builds) ? builds.items.flatMap(({ key }) =>
     isScalar(key) && typeof key.value === 'string' ? [key.value] : []) : []
   const pending = isMap(builds) ? builds.items.flatMap(({ key, value }) =>
-    isScalar(key) && typeof key.value === 'string' && !/[*?]/.test(key.value)
-      && isScalar(value) && value.value === UNDECIDED_BUILD ? [key.value] : []) : []
+    isScalar(key) && typeof key.value === 'string' &&
+      dshPendingBuildKey(key.value, isScalar(value) && value.value === UNDECIDED_BUILD) ? [key.value] : []) : []
   return { document, pending, keys }
 }
 
@@ -63,7 +61,7 @@ async function readPolicy(dir: string) {
 export async function recordPendingBuilds(dir: string, output: string): Promise<string[]> {
   const { document, pending, keys } = await readPolicy(dir)
   const known = new Set(keys)
-  const added = blockedBuildNames(output).filter(name => !known.has(name))
+  const added = blockedBuildNames(output).filter(name => dshRecordBuildKey(name, false, known.has(name)))
   if (added.length === 0) return pending
   for (const name of added) document.setIn(['allowBuilds', name], UNDECIDED_BUILD)
   await writeFileAtomic(join(dir, 'pnpm-workspace.yaml'), String(document), { mode: 0o600 })
@@ -77,9 +75,9 @@ export async function recordPendingBuilds(dir: string, output: string): Promise<
  */
 export function blockedBuildNames(output: string): string[] {
   const ignored = IGNORED_BUILDS.exec(output)?.[1]?.split(',') ?? []
-  const git = GIT_DEP_PREPARE.exec(output)?.[1]
+  const git = dshGitBuildKey(output)
   return [...ignored, ...git === undefined ? [] : [git]]
-    .map(name => name.trim()).filter(name => name !== '' && !/[*?]/.test(name) && !carriesCredential(name))
+    .map(name => name.trim()).filter(name => dshRecordBuildKey(name, carriesCredential(name), false))
 }
 
 /** Persist approval without running scripts; the caller holds the profile manifest lock.
@@ -89,7 +87,7 @@ export function blockedBuildNames(output: string): string[] {
  */
 export async function approveBuilds(dir: string, names: readonly string[]): Promise<void> {
   const { document, pending } = await readPolicy(dir)
-  if (names.some(name => !pending.includes(name))) throw new ManagementFailure('stale-approval')
+  if (!dshApproveBuildKeys(names, pending)) throw new ManagementFailure('stale-approval')
   if (names.length === 0) return
   for (const name of names) document.setIn(['allowBuilds', name], true)
   await writeFileAtomic(join(dir, 'pnpm-workspace.yaml'), String(document), { mode: 0o600 })

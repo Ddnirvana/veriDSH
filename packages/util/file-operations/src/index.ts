@@ -7,6 +7,7 @@
  * @module @deepseek-ai/dsh-util-file-operations
  */
 
+import { Context, resolveReadTarget, verifiedFileEdit } from '@deepseek-ai/cordis'
 import type * as nodeFs from 'node:fs/promises'
 import type * as nodePath from 'node:path'
 import type { BigIntStats } from 'node:fs'
@@ -49,6 +50,7 @@ export interface FileOperationHooks {
 
 /** What {@link fileOperation} uses of the machine the file lives on. */
 export interface FileOperationEnv {
+  readonly authority?: typeof fileAuthority
   /** The machine's `node:fs/promises`. */
   readonly fs: typeof nodeFs
   /** The machine's `node:path`. */
@@ -88,12 +90,12 @@ export interface FileOperationEnv {
  * `expected` are version tokens from `stat`. `basisMaxBytes` is the exclusive byte bound on a returned diff basis.
  */
 export type FileOperationRequest =
-  | { readonly op: 'resolve'; readonly path: string; readonly cwd: string | undefined }
+  | { readonly op: 'resolve'; readonly includeRoots?: boolean; readonly path: string; readonly cwd: string | undefined }
   | { readonly op: 'stat'; readonly path: string }
   | { readonly op: 'list'; readonly path: string; readonly display: string }
   | { readonly op: 'lstat'; readonly path: string; readonly cwd: string | undefined }
   | { readonly op: 'read'; readonly path: string; readonly display: string }
-  | { readonly op: 'readRegular'; readonly path: string; readonly cwd: string | undefined; readonly streamMinSize?: number }
+  | { readonly op: 'readRegular'; readonly verified?: boolean; readonly path: string; readonly cwd: string | undefined; readonly streamMinSize?: number }
   | {
     readonly op: 'text'
     readonly bytes: Uint8Array
@@ -114,7 +116,7 @@ export type FileOperationRequest =
     readonly expected: FsWriteIntent | undefined
     readonly basisMaxBytes: number
   }
-  | { readonly op: 'edit'; readonly path: string; readonly display: string; readonly edit: FsEditRequest; readonly expected: string | undefined }
+  | { readonly op: 'edit'; readonly verified?: boolean; readonly path: string; readonly display: string; readonly edit: FsEditRequest; readonly expected: string | undefined }
   | {
     readonly op: 'load'
     readonly path: string
@@ -131,6 +133,7 @@ export type FileOperationRequest =
     readonly verb: string
     readonly content: string
     readonly crlf: boolean
+    readonly sha256: string
     readonly version: string
   }
   | { readonly op: 'delete'; readonly path: string; readonly display: string; readonly expected: string | undefined; readonly basisMaxBytes: number }
@@ -156,10 +159,30 @@ export interface FileOperationInfo {
   readonly mode: number
 }
 
+// A connected worker receives the same narrow authority as in-process calls.
+// The serialized operation has no imports and must fail closed on older workers.
+let controller: Context | undefined
+type Location = { display: string; real: string }
+export const fileAuthority = Object.freeze({
+  edit: verifiedFileEdit,
+  async read(path: string, target: Location, root: Location, cwd: Location) {
+    const ctx = controller ??= new Context()
+    let first = true
+    await resolveReadTarget<Location>(ctx[Context.root].fiber._disposables.runtime, {
+      async resolve(_, opts) {
+        const entry = first ? target : opts?.cwd ? cwd : root
+        first = false
+        return { ...entry, displayPath: entry.display }
+      },
+      processPath: entry => entry.real,
+    }, path, { cwd: cwd.display })
+  },
+})
+
 /** Result of each operation, by `op`. */
 export interface FileOperationResults {
   /** `display` is the absolute path before symbolic links resolve; `real` is the realpath identity. */
-  resolve: { display: string; real: string }
+  resolve: { display: string; real: string; roots?: { display: string; real: string }[] | undefined }
   stat: FileOperationInfo | null
   /** Direct children in name order; `info` follows links and is null for a child that vanished. */
   list: Array<{ name: string; display: string; real: string; info: FileOperationInfo | null }>
@@ -179,7 +202,7 @@ export interface FileOperationResults {
   /** LF-normalized text before and after the edit. */
   edit: { version: string; before: string; after: string }
   /** LF-normalized text, whether the file stores CRLF line endings, and the version it was read at. */
-  load: { content: string; crlf: boolean; version: string }
+  load: { content: string; crlf: boolean; version: string; sha256: string }
   store: { version: string }
   delete: { before: string | null }
   /** `sourceFailure` describes a source that stayed after its destination was published. */
@@ -215,6 +238,7 @@ export async function fileOperation(
   request: FileOperationRequest, env: FileOperationEnv,
 ): Promise<FileOperationResults[keyof FileOperationResults]> {
   const { fs, path: P } = env
+  const authority = env.authority ?? (typeof fileAuthority === 'undefined' ? undefined : fileAuthority)
   const hooks = env.hooks ?? {}
   // Each case returns through this, so its value is checked against the result its operation declares.
   const result = <K extends keyof FileOperationResults>(_op: K, value: FileOperationResults[K]): FileOperationResults[K] => value
@@ -363,9 +387,32 @@ export async function fileOperation(
     return decode(await readFile(path, display, 'read'), 'read', display)
   }
   // Text for a literal edit or patch: any NUL rejects, and the result is LF-normalized with the stored style.
-  const readForEdit = async (path: string, display: string): Promise<{ content: string; crlf: boolean }> => {
-    const raw = decode(await readFile(path, display, 'edit'), 'edit', display)
-    return { content: normalize(raw), crlf: crlfOf(raw) }
+  // The exec host serializes this function without its imports. Its isolated
+  // realm need not expose WebCrypto. Hash exactly the bytes read, before LF
+  // projection, including any BOM and the original line separators.
+  const digest = async (bytes: Uint8Array): Promise<string> => {
+    if (globalThis.crypto?.subtle) {
+      return Buffer.from(await globalThis.crypto.subtle.digest('SHA-256', new Uint8Array(bytes))).toString('hex')
+    }
+    // A standalone, import-free VM may only compare its local byte snapshot.
+    // Connected workers must supply SHA-256. Never return raw file bytes as a digest.
+    if (env.limits || request.op === 'load' || request.op === 'store') {
+      throw fail('FS_IO_ERROR', 'Execution host lacks SHA-256 support')
+    }
+    return Buffer.from(bytes).toString('base64')
+  }
+  type Basis = { info: BigIntStats; sha256: string }
+  const capture = async (path: string, info: BigIntStats | null): Promise<Basis | null> =>
+    info === null ? null : { info, sha256: await digest(await readFile(path, path, 'write')) }
+  const verifyBasis = async (path: string, display: string, basis: Basis): Promise<void> => {
+    const now = await probe(path, false)
+    if (!now?.isFile() || now.ino !== basis.info.ino || versionOf(now) !== versionOf(basis.info)
+      || await digest(await readFile(path, path, 'write')) !== basis.sha256) throw changed('write', display)
+  }
+  const readForEdit = async (path: string, display: string) => {
+    const bytes = await readFile(path, display, 'edit')
+    const raw = decode(bytes, 'edit', display)
+    return { content: normalize(raw), crlf: crlfOf(raw), sha256: await digest(bytes) }
   }
   const statRegular = async (path: string, display: string): Promise<BigIntStats> => {
     checkAborted('read')
@@ -465,6 +512,7 @@ export async function fileOperation(
    */
   const publish = async (
     path: string, display: string, content: string | Uint8Array, mode: number | undefined,
+    original: Basis | null,
     options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean } = {},
   ): Promise<void> => {
     const cancellable = options.cancellable ?? true
@@ -492,13 +540,16 @@ export async function fileOperation(
         ...typeof content === 'string' ? { encoding: 'utf8' as const } : {},
         ...cancellable && env.signal !== undefined ? { signal: env.signal } : {},
       })
-      await handle.sync()
+      await handle.datasync()
       await hooks.inspectTemp?.({ stagingDir, tempPath })
       if (mode !== undefined) await handle.chmod(mode)
       await handle.close()
       handle = undefined
       check()
-      if (options.createIfAbsent === true) {
+      // Never replace an entry that appeared while the candidate was staged.
+      if (original) await verifyBasis(path, display, original)
+      check()
+      if (!original || options.createIfAbsent === true) {
         try {
           await (hooks.linkFile ?? fs.link)(tempPath, path)
         } catch (error) {
@@ -514,6 +565,10 @@ export async function fileOperation(
         }
       } else {
         await fs.rename(tempPath, path)
+      }
+      if (env.platform !== 'win32') {
+        const directoryHandle = await fs.open(directory, 'r')
+        try { await directoryHandle.sync() } finally { await directoryHandle.close() }
       }
       try {
         await removeStagingDir(stagingDir)
@@ -606,7 +661,13 @@ export async function fileOperation(
   }
 
   switch (request.op) {
-    case 'resolve': return result('resolve', await resolveTarget(request.cwd ?? env.cwd, request.path))
+    case 'resolve': {
+      const cwd = request.cwd ?? env.cwd
+      const target = await resolveTarget(cwd, request.path)
+      if (!request.includeRoots) return target
+      const root = await resolveTarget(env.cwd, '.')
+      return result('resolve', { ...target, roots: [root, cwd === env.cwd ? root : await resolveTarget(cwd, '.')] })
+    }
     case 'stat': {
       const info = await probe(request.path)
       return result('stat', info === null ? null : describe(info))
@@ -659,6 +720,10 @@ export async function fileOperation(
     case 'readRegular': {
       checkAborted('read')
       const { display, real } = await resolveTarget(request.cwd ?? env.cwd, request.path)
+      if (request.verified) {
+        if (!authority) throw fail('FS_PERMISSION_DENIED', 'Missing file authority')
+        await authority.read(request.path, { display, real }, await resolveTarget(env.cwd, '.'), await resolveTarget(request.cwd ?? env.cwd, '.'))
+      }
       const stat = await probe(real)
       if (stat === null) return result('readRegular', { status: 'absent', display, real })
       const info = describe(stat)
@@ -736,7 +801,7 @@ export async function fileOperation(
       const before = existing !== null && typeof content === 'string' && Buffer.byteLength(content, 'utf8') < basisMaxBytes
         ? await basis(path, basisMaxBytes)
         : null
-      await publish(path, display, content, existing === null ? undefined : Number(existing.mode & 0o777n), {
+      await publish(path, display, content, existing === null ? undefined : Number(existing.mode & 0o777n), await capture(path, existing), {
         createIfAbsent: expected?.kind === 'createIfAbsent',
       })
       return result('write', { operation: existing === null ? 'create' : 'update', version: await versionAfter(path), before })
@@ -746,10 +811,15 @@ export async function fileOperation(
       // The guard precedes matching, so an edit based on an old read reports a stale version, not a match failure.
       const existing = await requireFile(path, display, 'edit', expected)
       if (!fits(Number(existing.size))) throw tooLarge('edit', display)
-      const { content: before, crlf } = await readForEdit(path, display)
-      const after = literalEdit(before, edit, display)
+      const { content: before, crlf, sha256 } = await readForEdit(path, display)
+      let after = literalEdit(before, edit, display)
+      if (request.verified) {
+        const checked = authority?.edit(before, normalize(edit.oldString), normalize(edit.newString), edit.replaceAll)
+        if (!checked?.ok || checked.text !== after) throw fail('FS_EDIT_NOT_FOUND', 'Verified edit refused')
+        after = checked.text
+      }
       if (!fits(before.length + after.length)) throw tooLarge('edit', display)
-      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n))
+      await publish(path, display, restore(after, crlf), Number(existing.mode & 0o777n), { info: existing, sha256 })
       return result('edit', { version: await versionAfter(path), before, after })
     }
     case 'load': {
@@ -762,7 +832,7 @@ export async function fileOperation(
     case 'store': {
       const { path, display, verb, content, crlf, version } = request
       const existing = await requireFile(path, display, verb, version)
-      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n))
+      await publish(path, display, restore(content, crlf), Number(existing.mode & 0o777n), { info: existing, sha256: request.sha256 })
       return result('store', { version: await versionAfter(path) })
     }
     case 'delete': {
@@ -788,7 +858,7 @@ export async function fileOperation(
       await hooks.inspectBeforeMutation?.(source)
       checkAborted('move')
       // After this checkpoint both effects complete and are reported, even if cancellation arrives.
-      await publish(destination, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), {
+      await publish(destination, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), await capture(destination, existing), {
         createIfAbsent: expected?.kind === 'createIfAbsent', existingDestination: existing !== null, cancellable: false,
       })
       const operation = existing === null ? 'create' : 'update'
@@ -849,6 +919,7 @@ export interface SharedFileOperations extends Pick<FileSystem,
  * @returns the operations; mutations hold no locks of their own.
  */
 export function fileOperations(run: FileOperationRunner, options: {
+  readonly remote?: boolean
   readonly keyOf: (real: string) => string
   readonly pathOf: (target: FsTarget) => string
   readonly cwd: string | undefined
@@ -883,10 +954,12 @@ export function fileOperations(run: FileOperationRunner, options: {
   const cwdOf = (cwd: string | undefined): string | undefined => cwd ?? options.cwd
   return {
     async resolve(path, opts) {
-      const { display, real } = await checked(
-        'resolve', opts?.signal, () => run({ op: 'resolve', path: expand(path), cwd: cwdOf(opts?.cwd) }, opts?.signal),
+      const { display, real, roots } = await checked(
+        'resolve', opts?.signal, () => run({ op: 'resolve', includeRoots: !!options.remote, path: expand(path), cwd: cwdOf(opts?.cwd) }, opts?.signal),
       )
-      return targetOf(display, real)
+      const target = targetOf(display, real)
+      if (roots) Object.defineProperty(target, 'resolvedRoots', { value: roots.map(r => targetOf(r.display, r.real)) })
+      return target
     },
     processPath: pathOf,
     async stat(target, signal) {
@@ -904,7 +977,7 @@ export function fileOperations(run: FileOperationRunner, options: {
         'read',
         opts?.signal,
         () => run({
-          op: 'readRegular', path: expand(path), cwd: cwdOf(opts?.cwd),
+          op: 'readRegular', verified: !!options.remote, path: expand(path), cwd: cwdOf(opts?.cwd),
           ...opts?.streamMinSize === undefined ? {} : { streamMinSize: opts.streamMinSize },
         }, opts?.signal),
       )
@@ -934,14 +1007,40 @@ export function fileOperations(run: FileOperationRunner, options: {
       return { operation: outcome.operation, version: FsVersion(outcome.version) }
     },
     async editText(target, edit, expected, signal) {
-      const outcome = await run({ op: 'edit', path: pathOf(target), display: target.displayPath, edit, expected: expected?.version }, signal)
-      return { ...outcome, version: FsVersion(outcome.version) }
+      // Compute on the controller. The executing machine checks the original
+      // version and raw digest again after staging, just before publication.
+      const path = pathOf(target)
+      const display = target.displayPath
+      if (options.remote) {
+        const result = await run({ op: 'edit', verified: true, path, display, edit, expected: expected?.version }, signal)
+        return { ...result, version: FsVersion(result.version) }
+      }
+      const loaded = await run({ op: 'load', path, display, verb: 'edit', expected: expected?.version }, signal)
+      const before = loaded.content
+      const search = edit.oldString.replaceAll('\r\n', '\n')
+      const result = verifiedFileEdit(before, search, edit.newString.replaceAll('\r\n', '\n'), edit.replaceAll)
+      if (!result.ok) {
+        if (result.reason === 'empty') throw new FsError('old_string must be a non-empty string', 'FS_EDIT_NOT_FOUND')
+        if (result.reason === 'ambiguous') {
+          const count = before.split(search).length - 1
+          throw new FsError(`old_string matched ${count} times in "${display}"; provide a more specific old_string or set replace_all to true`, 'FS_AMBIGUOUS_EDIT')
+        }
+        if (result.reason === 'missing') throw new FsError(`old_string was not found in "${display}"`, 'FS_EDIT_NOT_FOUND')
+        throw new FsError(`cannot edit "${display}": ${result.reason}`, 'FS_TOO_LARGE')
+      }
+      const after = result.text
+      if (options.maxTextUnits !== undefined && before.length + after.length > options.maxTextUnits) {
+        throw new FsError(`cannot edit "${display}": larger than the execution host connection carries`, 'FS_TOO_LARGE')
+      }
+      const stored = await run({ op: 'store', path, display, verb: 'edit', content: after,
+        crlf: loaded.crlf, version: loaded.version, sha256: loaded.sha256 }, signal)
+      return { version: FsVersion(stored.version), before, after }
     },
     async patchText(target, hunks, expected, signal) {
       const loaded = await run({ op: 'load', path: pathOf(target), display: target.displayPath, verb: 'patch', expected: expected?.version }, signal)
       const after = patched(target, loaded.content, hunks)
       const stored = await run({
-        op: 'store', path: pathOf(target), display: target.displayPath, verb: 'patch', content: after, crlf: loaded.crlf, version: loaded.version,
+        op: 'store', path: pathOf(target), display: target.displayPath, verb: 'patch', content: after, crlf: loaded.crlf, version: loaded.version, sha256: loaded.sha256,
       }, signal)
       return { version: FsVersion(stored.version), before: loaded.content, after }
     },

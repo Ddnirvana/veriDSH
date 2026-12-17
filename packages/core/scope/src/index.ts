@@ -1,3 +1,4 @@
+import { DshLifetime } from '@deepseek-ai/cordis'
 /**
  * Scoped-context primitive: mint a Cordis context that tags registrations with
  * an opaque identity and build routing-only event carriers for that identity.
@@ -138,11 +139,12 @@ export function createScope(ctx: Context, key: ScopeKey, options?: CreateScopeOp
   if (options?.parent !== undefined) bindScopeParent(key, options.parent)
   const fiber = ctx.plugin(scope)
   const scoped: Context = fiber.ctx.extend({ [kScope]: key })
-  let disposing: Promise<void> | undefined
+  const disposal = new DshLifetime()
   return {
     ctx: scoped,
     rawDispose: fiber.dispose,
-    dispose: () => (disposing ??= quiesceFiber(fiber)),
+    // Publish a joinable barrier before the raw disposer can reenter.
+    dispose: () => disposal.close(() => quiesceFiber(fiber)),
   }
 }
 

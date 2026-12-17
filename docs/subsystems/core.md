@@ -617,6 +617,12 @@ composeFrom(ctx: Context, parent: Context): string | undefined
  */
 composedPreset(ctx: Context): string | undefined
 
+/** The exact composition revision used to authorize inherited child setup.
+ * @param ctx Context selecting a preset binding.
+ * @returns Its revision, or undefined before the first publication.
+ */
+compositionRevision(ctx: Context): bigint | undefined
+
 /** Read the preset a Session's live Agent is composed under, which its log may not record yet.
  * @param agent Target Agent.
  * @returns Its preset id, or null when no preset composes it.

@@ -1,3 +1,4 @@
+import { dshMergeChildRoute } from '@deepseek-ai/cordis'
 /** Child LLM route selection for the subagent tool. */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -201,18 +202,20 @@ export async function preflightChildLlmRoute(
   requested: AgentOptions | undefined,
   signal: AbortSignal,
   inheritParentReasoningEffort = true,
-): Promise<void> {
-  const provider = requested?.provider ?? parentOptions.provider
-  const model = requested?.model ?? parentOptions.model
+) {
+  const route = effectiveChildLlmRoute(parentOptions, requested, inheritParentReasoningEffort)
+  await llm.resolveCallConfig(route, signal)
+  return route
+}
+
+export function effectiveChildLlmRoute(
+  parentOptions: AgentOptions, requested: AgentOptions | undefined, inheritParentReasoningEffort: boolean,
+) {
+  const { provider, model, reasoningEffort } = dshMergeChildRoute(
+    parentOptions, requested, inheritParentReasoningEffort, inheritParentReasoningEffort ? 1 : 2,
+  )
   if (provider === undefined || model === undefined) {
     throw new ToolContextUnavailableError('cannot select child LLM values without an effective provider and model')
   }
-  const routeChanged = provider !== parentOptions.provider || model !== parentOptions.model
-  const reasoningEffort = requested?.reasoningEffort
-    ?? (inheritParentReasoningEffort && !routeChanged ? parentOptions.reasoningEffort : undefined)
-  await llm.resolveCallConfig({
-    provider,
-    model,
-    ...reasoningEffort === undefined ? {} : { reasoningEffort },
-  }, signal)
+  return { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } }
 }

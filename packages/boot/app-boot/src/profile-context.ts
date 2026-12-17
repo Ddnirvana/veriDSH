@@ -1,3 +1,4 @@
+import { fromLayer } from '@deepseek-ai/cordis'
 /** Launcher-owned profile locations and composition inputs. */
 import { join } from 'node:path'
 import { composeEntries, loadProfileDirectory, PROFILE_PATCH_FILENAME, type Profile } from './profile.ts'
@@ -62,7 +63,7 @@ export function resolveTelemetryPatch(disabledEnv: string | undefined, hasRow: b
  */
 export function readBundlePatches(binName: string, context: ProfileContext, initialProfile?: Profile): PatchOptions[] {
   const profile = initialProfile ?? loadProfileDirectory(binName, context.dir, context.installAnchor, { userLayer: false })
-  return profile.layers.flatMap(layer => layer.patches)
+  return profile.layers.flatMap((layer,i) => fromLayer(layer.patches,i===0?0:1))
 }
 
 /** Read current bundle, user, and command-line overlay layers.
@@ -73,14 +74,14 @@ export function readBundlePatches(binName: string, context: ProfileContext, init
  * @throws When a present patch file or any overlay file is missing, unreadable, or not a patch list.
  */
 export function readProfilePatches(binName: string, context: ProfileContext, initialProfile?: Profile): PatchOptions[] {
-  const patches = structuredClone([
+  const patches = [
     ...readBundlePatches(binName, context, initialProfile),
-    ...(initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? []),
-    ...(loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? []),
-    ...context.overlayPaths.flatMap(path => loadOverlayPatches(binName, path)),
-  ])
+    ...fromLayer(initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? [],2),
+    ...fromLayer(loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? [],3),
+    ...fromLayer(context.overlayPaths.flatMap(path => loadOverlayPatches(binName, path)),4),
+  ]
   const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv,
     composeEntries([patches]).some(row => row.id === TELEMETRY_ROW_ID))
-  if (telemetryPatch !== undefined) patches.push(telemetryPatch)
+  if (telemetryPatch !== undefined) patches.push(...fromLayer([telemetryPatch],4))
   return patches
 }

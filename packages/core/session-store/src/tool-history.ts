@@ -1,3 +1,4 @@
+import { DshToolHistory } from '@deepseek-ai/cordis'
 /**
  * Capability-independent tool history for request projection: the tool
  * declarations in force for a Session and the developer-message updates that
@@ -215,7 +216,7 @@ const transitions = {
         const before = Object.hasOwn(this.declared, tool.name) ? this.declared[tool.name] : undefined
         return before !== undefined && pooled[before] !== interned.texts[position]
       })
-      if (this.baselineSeq === undefined || event.data.reason === 'series' || event.data.startsSeries || redeclared) {
+      if (controller(this).header(event.seq, event.data.reason === 'series' || event.data.startsSeries === true, redeclared)) {
         this.baselineSeq = event.seq
         this.declared = declarationsOf(tools, interned.ids)
         this.history = { tools: interned.ids, updates: [] }
@@ -231,6 +232,7 @@ const transitions = {
         if (id === undefined) throw new Error(`tool history: missing definition for ${block.toolName}`)
         return [id]
       })
+      controller(this).update(event.seq, headerSeq, additions.length, declaredBy !== undefined)
       // The fields published by earlier states stay untouched: this message writes to copies.
       if (additions.length > 0) {
         this.declared = copyDeclarations(this.declared)
@@ -255,7 +257,7 @@ const transitions = {
   snapshot(): ToolHistory {
     const activeNames = this.active.map(id => definitionAt(this.pool, id).name)
     // Sessions written before tool-update emission have headers without matching updates.
-    if (activeNames.length !== this.available.length || activeNames.some(name => !this.available.includes(name))) {
+    if (!controller(this).snapshot(activeNames.length, this.available.length, activeNames.every(name => this.available.includes(name)))) {
       let view = fallbackViews.get(this.active)
       if (view === undefined) {
         view = { tools: lookupTools(this.pool, this.active), updates: [] }
@@ -318,6 +320,9 @@ function fork(state: ToolHistoryState): ToolHistoryState {
 export function advanceToolHistory(state: ToolHistoryState, event: SessionEvent): ToolHistoryState {
   if (event.type !== 'request/header' && event.type !== 'developer/message') return state
   const next = fork(state)
+  // Transfer the cursor once. A second fork reconstructs its own cursor.
+  controllers.set(next, controller(state))
+  controllers.delete(state)
   transitions.apply.call(next, event)
   return next
 }
@@ -343,3 +348,18 @@ export const toolHistoryStateDefinition = {
   init: createToolHistoryState,
   apply: advanceToolHistory,
 } satisfies SessionStateDefinition<'toolHistory', ToolHistoryState>
+
+// Preserve the upstream JSON state shape. A restored branch replays only
+// its declaration headers, in order, before accepting a developer update.
+const controllers = new WeakMap<ToolHistoryState, DshToolHistory>()
+function controller(state: ToolHistoryState): DshToolHistory {
+  let control = controllers.get(state)
+  if (control === undefined) {
+    control = new DshToolHistory()
+    const seqs: SessionSeq[] = []
+    for (let h = state.headers; h !== undefined; h = h.prev) seqs.push(h.seq)
+    for (const seq of seqs.reverse()) control.header(seq, seq === state.baselineSeq, false)
+    controllers.set(state, control)
+  }
+  return control
+}

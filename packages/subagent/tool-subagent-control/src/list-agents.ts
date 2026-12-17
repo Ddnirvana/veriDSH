@@ -20,7 +20,8 @@ interface ListAgentsEntry {
 
 /** Report turn activity without exposing whether the child is loaded. */
 function statusOf(agents: { get(id: SessionId): Agent | undefined }, id: SessionId): 'running' | 'inactive' {
-  return agents.get(id)?.status === 'running' ? 'running' : 'inactive'
+  const agent: (Agent & { readonly executingTurn?: boolean }) | undefined = agents.get(id)
+  return agent?.status === 'running' && agent.executingTurn !== false ? 'running' : 'inactive'
 }
 
 /** Project one service row into the model-facing entry, or omit a one-shot or external child. */

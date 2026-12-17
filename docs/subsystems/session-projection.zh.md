@@ -345,7 +345,7 @@ checkpointRowsForHeader(header: SessionHeader, options?: CachedSnapshotOptions):
  * @param session - the live session to checkpoint.
  * @returns resolution after durability and event emission.
  */
-async write(session: Session): Promise<void>
+write(session: Session): Promise<void>
 ```
 
 Types: [ReadonlySessionData](session.zh.md) · [Session](session.zh.md) · [SessionHeader](persistence.zh.md)

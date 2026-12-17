@@ -168,9 +168,10 @@ configuration(): Array<{ entry: Entry; inherited: Record<string, unknown>; overr
 /** Validate, persist, and reconcile a plugin's next config; ordinary fields keep normal lifecycle rules.
  * @param entry Current Loader entry, also used to detect replacement during the write.
  * @param change Derive a raw config from the current entry and its inherited layer.
+ * @param signal Optional cancellation while waiting for the operation.
  * @returns Fulfillment after Loader reconciliation completes.
  */
-async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, ): Promise<void>
+async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, signal?: AbortSignal, ): Promise<void>
 
 /** Persist and reconcile a row's next config whether or not its plugin runs. An active plugin validates the config
  * as {@link edit} requires. A row that is switched off or failed stores the config as given, and its plugin
@@ -353,11 +354,15 @@ Source: [`packages/bundle/headless/src/startup.ts`](../../packages/bundle/headle
 Hot reload service with Cordis-compatible module configuration and events.
 
 ```ts cordis-catalog
+/** Reject a package operation that would wait on its own HMR transaction. */
+assertPackageOperationOutsideHmr(): void
+
 /** Serialize a caller-owned mutation with all automatic reload paths.
  * @param operation Work that must not overlap module or configuration replacement.
+ * @param signal Optional cancellation while waiting for the operation.
  * @returns The operation result after its asynchronous work completes.
  */
-runExclusive<T>(operation: () => Promise<T>): Promise<T>
+runExclusive<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T>
 
 /** Watch a configuration path through the same queue as module replacement.
  * @param filename Absolute path, which may not exist yet.

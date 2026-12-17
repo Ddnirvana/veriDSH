@@ -1,3 +1,4 @@
+import { DshCompletionDrain, DshStoreLine, DshStoreLanes, bindDshNativeWriter, registerDshNativeWriter, releaseDshNativeWriter, resolveDshNativeWriter, type Activity } from '@deepseek-ai/cordis'
 /**
  * The JSONL provider's session storage runtime: its concrete write/read
  * handle with a per-handle mutation chain and a routed live write-behind
@@ -58,7 +59,7 @@ export interface JsonlHandleStorage {
   /** Acquire the session's cross-process write lock in its artifact directory. */
   acquireWriteLease(header: SessionHeader): Promise<SessionWriteLease>
   /** Drop the handle's bookkeeping on close. */
-  releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void
+  releaseHandle(handle: JsonlSessionHandle, materialized: boolean, drained: boolean): void
 }
 
 /** Mutable per-handle log state; a write handle is its session's single mutator. */
@@ -84,7 +85,16 @@ export interface StorageHandleState {
  * window and drain through the same chain as explicit appends.
  */
 export class JsonlSessionHandle implements SessionHandle {
-  private chain: Promise<unknown> = Promise.resolve()
+  writerActivity?: Activity
+  private routeClosed = false
+  private storeSealed = false
+  private storeOrder?: DshStoreLine
+
+  private storeLine() {
+    if (this.access !== 'write') return undefined
+    return this.storeOrder ??= new DshStoreLine()
+  }
+  private chain: Promise<void> = Promise.resolve()
   private closing: Promise<void> | undefined
   private observedLength = 0
   /** Routed live events awaiting their batching deadline (persistence-owned copies). */
@@ -225,6 +235,10 @@ export class JsonlSessionHandle implements SessionHandle {
    * @returns settlement of the release.
    */
   close(): Promise<void> {
+    if (this.closing === undefined) {
+      this.storeLine()?.seal()
+      this.storeSealed = true
+    }
     return this.closing ??= (async () => {
       let drainFailure: unknown
       // Producers on other fibers may still publish while close waits for
@@ -242,8 +256,10 @@ export class JsonlSessionHandle implements SessionHandle {
         await this.chain
         if (this.buffered.length === 0) break
       }
-      // After a drain failure the chain may still hold in-flight mutations.
-      await this.chain
+      // Seal live routing in the same synchronous step as the empty-buffer
+      // observation. No producer can add an unflushed record during lock release.
+      this.routeClosed = true
+      if (drainFailure !== undefined) await this.chain
       // Free the in-process claim no matter how the kernel-lock release
       // fares: a skipped releaseHandle would wedge the id in this process
       // behind a lock the kernel may already have dropped.
@@ -252,12 +268,17 @@ export class JsonlSessionHandle implements SessionHandle {
         failures.push(drainFailure instanceof Error ? drainFailure : new Error(errorChain(drainFailure)))
       }
       try {
-        await this.lease?.release()
+        const line = this.storeLine()
+        if (line) {
+          // The lease releases only after every admitted mutation and drain
+          // job has left the execution line. The host supplies the I/O result.
+          await line.close(this.chain, async () => { await this.lease?.release() })
+        } else await this.lease?.release()
       } catch (releaseFailure: unknown) {
         /* v8 ignore next -- lock releases reject with Error */
         failures.push(releaseFailure instanceof Error ? releaseFailure : new Error(errorChain(releaseFailure)))
       }
-      this.storage.releaseHandle(this, this.state.materialized)
+      this.storage.releaseHandle(this, this.state.materialized, failures.length === 0)
       if (failures.length > 1) throw new AggregateError(failures, `session "${this.id}": close failed to drain and to release its write lock`)
       if (failures[0] !== undefined) throw failures[0]
     })()
@@ -276,7 +297,10 @@ export class JsonlSessionHandle implements SessionHandle {
    *   (the events stay buffered; the next {@link drainLive} retries loudly).
    */
   enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
-    this.buffered.push(structuredClone(event))
+    if (this.routeClosed) return
+    const snapshot = structuredClone(event)
+    this.writerActivity?.append()
+    this.buffered.push(snapshot)
     if (this.batchTimer !== undefined || this.drainPaused) return
     this.batchTimer = setTimeout(() => {
       this.batchTimer = undefined
@@ -309,7 +333,10 @@ export class JsonlSessionHandle implements SessionHandle {
         // while-guard saw is still here when the chained turn runs.
         const batch = this.buffered.splice(0)
         try {
-          await this.persistContiguous(materializeAppendBatch(batch))
+          const persist = () => this.persistContiguous(materializeAppendBatch(batch))
+          // This receipt covers only the prefix captured before awaiting disk I/O.
+          if (this.writerActivity) await this.writerActivity.flush(persist)
+          else await persist()
         } catch (error: unknown) {
           this.buffered = batch.concat(this.buffered)
           this.drainPaused = true
@@ -340,6 +367,10 @@ export class JsonlSessionHandle implements SessionHandle {
       this.state.recoveredTail = undefined
     }
     await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
+    const line = this.storeLine()
+    const persistedCursor = this.state.cursor + batch.length
+    line?.persist(persistedCursor)
+    line?.publish(persistedCursor)
     this.state.materialized = true
     this.state.cursor += batch.length
     this.state.primed = undefined
@@ -353,13 +384,26 @@ export class JsonlSessionHandle implements SessionHandle {
    * keeps it through close even when materialization then fails, so a
    * materializing session stays exclusively owned across retries.
    */
+  prepareControlStorage(publish: () => Promise<void>): Promise<void> {
+    return this.run('control journal', async () => {
+      const claim = this.writerActivity
+      if (!claim) throw new Error('Control journal requires a native writer')
+      claim.validate()
+      await this.ensureLease()
+      await publish()
+      this.assertOpen('control journal')
+      claim.validate()
+    })
+  }
+
   private async ensureLease(): Promise<void> {
     this.lease ??= await this.storage.acquireWriteLease(this.header)
   }
 
   /** Serialize one operation onto the chain without the closed-handle refusal (drain-from-close). */
   private enqueueChain(op: () => Promise<void>): Promise<void> {
-    const next = this.chain.then(op)
+    const line = this.storeLine()
+    const next = line ? line.enqueue(this.chain,op,this.storeSealed) : this.chain.then(op)
     this.chain = next.catch(() => {})
     return next
   }
@@ -397,6 +441,12 @@ export class JsonlBackendTracker {
   readonly openHandles = new Set<SessionHandle>()
   /** `null` marks a claim whose handle is still being constructed. */
   private readonly writers = new Map<SessionId, JsonlSessionHandle | null>()
+  private readonly writerLanes = new DshStoreLanes()
+  private readonly admissions = new DshCompletionDrain()
+
+  admit<T>(open: () => Promise<T>): Promise<T> {
+    return this.admissions.run(open)
+  }
   private readonly pending = new Map<SessionId, PendingSession>()
   private counter = 0
 
@@ -415,14 +465,16 @@ export class JsonlBackendTracker {
    * @throws {SessionAlreadyExistsError} when a concurrent create or an open
    *   write handle holds the id — for create, the duplicate is the fact.
    */
-  registerCreated(header: SessionHeader, inheritedEventCount: SessionLogOffset): void {
+  registerCreated(header: SessionHeader, inheritedEventCount: SessionLogOffset): Activity {
     if (this.writers.has(header.id)) throw new SessionAlreadyExistsError(header.id)
+    const claim = this.writerLanes.reserve(header.id)
     this.writers.set(header.id, null)
     this.pending.set(header.id, {
       header,
       revision: brandString<SessionPersistenceRevision>(`memory:${this.name}:${++this.counter}`),
       inheritedEventCount,
     })
+    return claim
   }
 
   /**
@@ -430,17 +482,21 @@ export class JsonlBackendTracker {
    * @param id - the session to claim.
    * @throws {SessionAlreadyOwnedError} when an active write handle exists.
    */
-  claimWrite(id: SessionId): void {
+  claimWrite(id: SessionId): Activity {
     if (this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
+    const claim = this.writerLanes.reserve(id)
     this.writers.set(id, null)
+    return claim
   }
 
   /**
    * Roll a failed write open back.
    * @param id - the session whose claim is dropped.
    */
-  releaseClaim(id: SessionId): void {
+  releaseClaim(id: SessionId, claim: Activity): void {
+    this.writerLanes.release(id, claim, true)
     this.writers.delete(id)
+    this.pending.delete(id)
   }
 
   /**
@@ -492,9 +548,15 @@ export class JsonlBackendTracker {
    * @param handle - the just-constructed handle.
    * @returns the same handle, for construction-site chaining.
    */
-  adopt(handle: JsonlSessionHandle): JsonlSessionHandle {
+  adopt(handle: JsonlSessionHandle, claim?: Activity): JsonlSessionHandle {
+    if (handle.access === 'write') {
+      if (!claim) throw new Error('Writer construction has no reserved session lane')
+      this.writerLanes.attach(handle.id, claim)
+      handle.writerActivity = claim
+      registerDshNativeWriter(handle, handle.id, claim)
+      this.writers.set(handle.id, handle)
+    }
     this.openHandles.add(handle)
-    if (handle.access === 'write') this.writers.set(handle.id, handle)
     return handle
   }
 
@@ -505,10 +567,17 @@ export class JsonlBackendTracker {
    * @param handle - the closing handle.
    * @param materialized - whether the session reached durable storage.
    */
-  release(handle: JsonlSessionHandle, materialized: boolean): void {
+  release(handle: JsonlSessionHandle, materialized: boolean, drained: boolean): void {
+    if (handle.access === 'write') {
+      const claim = handle.writerActivity
+      if (!claim) throw new Error('Writer close has no reserved session lane')
+      this.writerLanes.release(handle.id, claim, drained)
+      releaseDshNativeWriter(handle, drained)
+      delete handle.writerActivity
+      this.writers.delete(handle.id)
+    }
     this.openHandles.delete(handle)
     if (handle.access !== 'write') return
-    this.writers.delete(handle.id)
     if (!materialized) this.pending.delete(handle.id)
   }
 
@@ -546,10 +615,13 @@ export class JsonlBackendTracker {
    * @returns the disposer to run after persistence consumers finish unloading.
    */
   install(ctx: Context): () => Promise<void> {
-    const { writers, openHandles, name } = this
+    const { writers, openHandles, name, admissions } = this
     return ctx.effect(function* () {
       yield async () => {
         const errors: unknown[] = []
+        // A native open can suspend before adopting its handle. Close
+        // admission and join those receipts before choosing the close set.
+        await admissions.drain()
         for (const handle of [...openHandles]) {
           try {
             await handle.close()
@@ -560,12 +632,17 @@ export class JsonlBackendTracker {
         if (errors.length > 0) throw new AggregateError(errors, `${name} dispose failed`)
       }
       yield ctx.on('session/event', (session: Session, event) => {
-        writers.get(session.id)?.enqueueLive(event, (error) => {
+        const writer = resolveDshNativeWriter(session, writers.get(session.id))
+        if (!writer) return
+        // Routed appends are durable when the drain settles. The same drain
+        // serves close(), which can already have rejected public mutations.
+        bindDshNativeWriter(session, writer, () => writer.drainLive())
+        writer.enqueueLive(event, (error) => {
           ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
         })
       })
       yield ctx.on('session/flush', (session: Session) => {
-        const writer = writers.get(session.id)
+        const writer = resolveDshNativeWriter(session, writers.get(session.id))
         if (writer === null || writer === undefined) return undefined
         return (async () => {
           await writer.drainLive()
@@ -573,7 +650,7 @@ export class JsonlBackendTracker {
         })()
       })
       yield ctx.on('session/disposed', (session: Session) => {
-        const writer = writers.get(session.id)
+        const writer = resolveDshNativeWriter(session, writers.get(session.id))
         if (writer === null || writer === undefined) return
         writer.close().catch((error: unknown) => {
           ctx.logger.warn(`session-persistence: final drain for session "${session.id}" failed: ${String(error)}`)

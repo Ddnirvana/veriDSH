@@ -1,3 +1,4 @@
+import { DshCompletionDrain, dshProjectionCache } from '@deepseek-ai/cordis'
 /**
  * Persisted projection cache (`ctx.sessionProjectionCache`): durable
  * checkpoints of every persisted Session state, one record per session on
@@ -125,6 +126,7 @@ export class SessionProjectionCache extends Service {
 
   static Config: z<Config> = Config
 
+  private readonly writes = new DshCompletionDrain()
   private table?: KvTable<SessionId, CheckpointRecord>
   private readonly dirty = new Map<Session, DirtyState>()
 
@@ -135,7 +137,10 @@ export class SessionProjectionCache extends Service {
   /** Open the domain and install the write-behind listeners. */
   protected async [Service.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(projectionCacheDomainSpec)
-    this.ctx.effect(() => () => domain.close(), 'sessionProjectionCache.domainClose')
+    this.ctx.effect(() => async () => {
+      await this.writes.drain()
+      await domain.close()
+    }, 'sessionProjectionCache.domainClose')
     this.table = domain.table('sessions')
     this.installWritePath()
   }
@@ -211,7 +216,11 @@ export class SessionProjectionCache extends Service {
    * @param session - the live session to checkpoint.
    * @returns resolution after durability and event emission.
    */
-  async write(session: Session): Promise<void> {
+  write(session: Session): Promise<void> {
+    return this.writes.run(() => this.checkpoint(session))
+  }
+
+  private async checkpoint(session: Session): Promise<void> {
     const snapshot = session.readonlyView().getStates()
     const rows: Record<string, { ver: number; seq: SessionSeqCursor; val: unknown }> = {}
     for (const [key, meta] of Object.entries(snapshot.meta)) {
@@ -362,8 +371,8 @@ function identityOf(
  * an unseeded caller, while a seeded caller fails the match.
  */
 function identityMatches(stored: CheckpointIdentity, expected: CurrentCheckpointIdentity): boolean {
-  return currentLifecycleMatches(stored, expected)
-    && (stored.inheritedEventCount ?? 0) === expected.inheritedEventCount
+  return dshProjectionCache(3, stored.formatVersion, expected.formatVersion,
+    lifecycleIdentityMatches(stored, expected), (stored.inheritedEventCount ?? 0) === expected.inheritedEventCount)
 }
 
 /**
@@ -373,8 +382,7 @@ function identityMatches(stored: CheckpointIdentity, expected: CurrentCheckpoint
  * reader can check, and the whole identity a view needs.
  */
 function currentLifecycleMatches(stored: CheckpointIdentity, expected: LifecycleIdentity): boolean {
-  return stored.formatVersion === expected.formatVersion
-    && lifecycleIdentityMatches(stored, expected)
+  return dshProjectionCache(4, stored.formatVersion, expected.formatVersion, lifecycleIdentityMatches(stored, expected))
 }
 
 /**
@@ -389,9 +397,8 @@ function lowerOrCurrentLifecycleMatches(
   stored: CheckpointIdentity,
   expected: LifecycleIdentity,
 ): boolean {
-  const lowerOrCurrent = stored.formatVersion === undefined
-    || stored.formatVersion <= expected.formatVersion
-  return lowerOrCurrent && lifecycleIdentityMatches(stored, expected)
+  return currentLifecycleMatches(stored, expected)
+    || dshProjectionCache(5, stored.formatVersion, expected.formatVersion, lifecycleIdentityMatches(stored, expected))
 }
 
 /** Match the format-independent fields that distinguish one Session lifecycle. */

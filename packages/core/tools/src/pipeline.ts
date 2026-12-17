@@ -1,5 +1,10 @@
+import { publishDshObservers, StaleChildResult } from '@deepseek-ai/cordis'
+import { dispatchArguments, ownershipFor } from './mcp-arguments.ts'
+import { ToolArgsError } from './schema.ts'
+import { isDshParallelClassification } from '@deepseek-ai/cordis'
+import { dshJsonContainer, dshValueEnvelope, dshOutputRoute, DshOutputRoute, dshApplyFinalContent, dshMaterialization } from '@deepseek-ai/cordis'
 /** Shared tool invocation policy, cancellation, and result settlement. @module */
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -7,7 +12,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { errorMessage } from '@deepseek-ai/dsh-error'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import { assertNever, deepFreeze, snapshotJsonValue, type JsonValue } from '@deepseek-ai/dsh-util-values'
+import { assertNever, deepFreeze, snapshotJsonValueWithContainers, type JsonValue } from '@deepseek-ai/dsh-util-values'
 import { HostUnsupportedError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, ToolCompositionError, ToolNotFoundError, ToolOutputError } from './contracts.ts'
 import { APPROVAL_CANCELLED, APPROVAL_ERROR_NAME, APPROVAL_REJECTED, APPROVAL_UNAVAILABLE, type ApprovalErrorCode } from './error-codes.ts'
 import { validateJsonSchemaValue } from './json-schema.ts'
@@ -172,7 +177,7 @@ export class ToolExecutionPipeline {
       const tool = this.resolveExecution(exec)
       if (!tool?.isConcurrencySafe) return { kind: 'exclusive' }
       const concurrencySafe: unknown = tool.isConcurrencySafe(exec.arguments)
-      return concurrencySafe === true ? { kind: 'parallel' } : { kind: 'exclusive' }
+      return isDshParallelClassification(concurrencySafe) ? { kind: 'parallel' } : { kind: 'exclusive' }
     } catch {
       // Preparation repeats the lookup and settles the call with its failure.
       return { kind: 'exclusive' }
@@ -207,7 +212,7 @@ export class ToolExecutionPipeline {
     const capturedProjector = visible?.projectContent?.bind(visible)
     let args: { readonly value: unknown } | { readonly error: unknown }
     try {
-      const detached = snapshotJsonValue(exec.arguments)
+      const detached = snapshotJsonValueWithContainers(exec.arguments, dshJsonContainer, dshValueEnvelope)
       if (detached === undefined) {
         throw new TypeError('tool execution arguments must be losslessly JSON-serializable')
       }
@@ -302,7 +307,7 @@ export class ToolExecutionPipeline {
    * @param input - the caller-supplied execution input.
    * @returns the prepared execution plus the next scheduler stage.
    */
-  async prepare(input: ToolExecutionInput): Promise<ScheduledToolPreparation> {
+  async prepare(input: ToolExecutionInput, workerParent?: ToolExecutionToken): Promise<ScheduledToolPreparation> {
     const created = this.createExecution(input)
     if (created.kind !== 'ready') return created
     const exec = created.exec
@@ -311,14 +316,18 @@ export class ToolExecutionPipeline {
     }
     try {
       const carrier = scopeTarget(this.tools, exec.agent)
+      const verified=this.ctx[Context.root].fiber._disposables.toolControl()
+      verified.begin(exec, workerParent, exec.definition ?? null)
       const gate = await this.ctx.waterfall(
         carrier, 'tools/pre-execute', exec,
         () => Promise.resolve<PreToolDecision>({ kind: 'allow' }),
       )
+      if (gate.kind==='ask') verified.ask(exec)
       const askResolution = gate.kind === 'ask'
         ? await this.serviceAsk(exec, gate)
         : { decision: gate, approvalCancelled: false }
       const { decision } = askResolution
+      verified.policy(exec,decision.kind==='allow')
       if (this.callerCancelled(exec) && askResolution.approvalCancelled) {
         return { kind: 'post-result', exec, result: toolAbortedBeforeDispatchResult() }
       }
@@ -326,6 +335,7 @@ export class ToolExecutionPipeline {
         return { kind: 'post-result', exec, result: toolAbortedBeforeDispatchResult() }
       }
       const denial = decision.kind === 'allow' ? this.tools.checkGuards(exec) : decision
+      verified.guard(exec, denial?.reason)
       if (denial !== undefined) {
         const { reason: denialReason, info: denialInfo } = denial
         return {
@@ -341,6 +351,14 @@ export class ToolExecutionPipeline {
       if (this.callerCancelled(exec)) {
         return { kind: 'post-result', exec, result: toolAbortedBeforeDispatchResult() }
       }
+      const tool = exec.definition
+      if (tool) {
+        const input=dispatchArguments(tool.execute,exec.arguments)
+        verified.approveArguments(exec,tool,tool.parameters,input,ownershipFor(tool),(snapshot)=>{
+          const violations=validateJsonSchemaValue(tool.parameters,snapshot,'')
+          if (violations.length) throw new ToolArgsError(violations)
+        })
+      }
       return { kind: 'dispatch', exec }
     } catch (error: unknown) {
       return { kind: 'final-result', exec, result: toolErrorResult(error) }
@@ -352,10 +370,22 @@ export class ToolExecutionPipeline {
     const state = this.cancellationStates.get(exec)
     /* v8 ignore next -- only registry-minted executions reach the staged scheduler methods */
     if (state === undefined) throw new Error('tool registry scheduler invariant violated: missing cancellation state')
-    return state.callerSignal.aborted
+    return this.ctx[Context.root].fiber._disposables.toolControl().cancellationRoute(0, state.callerSignal.aborted) === 1n
   }
 
   /** Canonical cancellation outcome selected by whether the tool body started. */
+  private classifyCompletedResult(exec: ToolRunContext, result: ToolExecutionResult): ToolExecutionResult {
+    const state = this.cancellationStates.get(exec)
+    if (!state) throw new Error('tool registry scheduler invariant violated: missing cancellation state')
+    // The signal is observed after the awaited body or policy. The kernel
+    // chooses whether to keep this result or publish a cancellation envelope.
+    const route = this.ctx[Context.root].fiber._disposables.toolControl().cancellationRoute(
+      1, state.callerSignal.aborted, state.bodyInvoked, !!result.isError,
+    )
+    return route === 2n ? toolAbortedResult(result)
+      : route === 1n ? toolAbortedBeforeDispatchResult(result) : result
+  }
+
   private cancellationResult(exec: ToolRunContext, prior?: ToolExecutionResult): ToolExecutionResult {
     const state = this.cancellationStates.get(exec)
     /* v8 ignore next -- only registry-minted executions reach the staged scheduler methods */
@@ -383,17 +413,21 @@ export class ToolExecutionPipeline {
     const fused = fuseToolSignals(state.callerSignal, wrapperSignal)
     const signal = fused.signal
 
-    if (isAborted(signal)) {
+    const admission = this.ctx[Context.root].fiber._disposables.toolControl()
+    if (admission.cancellationRoute(0, isAborted(signal)) === 1n) {
       fused.dispose()
       return toolAbortedBeforeDispatchResult()
     }
     exec.signal = signal
     try {
       const tool = this.capturedDefinition(exec)
+      const input=dispatchArguments(tool.execute,exec.arguments)
+      // Preserve DSH's frozen argument identity across callbacks and the tool body.
+      this.ctx[Context.root].fiber._disposables.toolControl().checkBody(exec,tool,tool.parameters,input,ownershipFor(tool))
       state.bodyInvoked = true
-      const returned = await tool.execute(exec.arguments, exec)
+      const returned = await tool.execute(input, exec)
       const result = this.createSuccessResult(exec, tool, returned)
-      return isAborted(signal)
+      return admission.cancellationRoute(1, isAborted(signal), true) === 2n
         ? toolAbortedResult(result)
         : result
     } catch (error: unknown) {
@@ -420,6 +454,12 @@ export class ToolExecutionPipeline {
    */
   async dispatch(exec: ToolRunContext): Promise<ScheduledToolDispatch> {
     try {
+      if (!this.callerCancelled(exec)) {
+        const control = this.ctx[Context.root].fiber._disposables.toolControl()
+        const prepared = control.prepareStorage(exec)
+        if (prepared) await prepared
+        if (!this.callerCancelled(exec)) control.dispatch(exec)
+      }
       const mutableExec = exec as MutableToolRunContext
       const carrier = scopeTarget(this.tools, exec.agent)
       const result = await this.ctx.waterfall(
@@ -441,9 +481,7 @@ export class ToolExecutionPipeline {
         })
       return {
         kind: 'post-result',
-        result: this.callerCancelled(exec) && !resultWithDeferredContexts.isError
-          ? this.cancellationResult(exec, resultWithDeferredContexts)
-          : resultWithDeferredContexts,
+        result: this.classifyCompletedResult(exec, resultWithDeferredContexts),
       }
     } catch (error: unknown) {
       return { kind: 'final-result', result: this.wrapperFailureResult(exec, error) }
@@ -483,15 +521,13 @@ export class ToolExecutionPipeline {
       const project = this.contentProjectors.get(exec)
       this.contentProjectors.delete(exec)
       const content = project?.(exec, result)
-      const projected = content === undefined
-        ? result
-        : this.markCanonical(exec, this.materializeFinalResult({ ...result, content }))
+      const projected = dshApplyFinalContent(project !== undefined, content) && content !== undefined
+        ? this.markCanonical(exec, this.materializeFinalResult({ ...result, content }))
+        : result
       const postResult = await this.postExecute(exec, projected)
       return this.finish(
         exec,
-        this.callerCancelled(exec) && !postResult.isError
-          ? this.cancellationResult(exec, postResult)
-          : postResult,
+        this.classifyCompletedResult(exec, postResult),
       )
     } catch (error: unknown) {
       return this.finish(exec, toolErrorResult(error))
@@ -507,17 +543,22 @@ export class ToolExecutionPipeline {
    * @internal
    */
   private finish(exec: ToolRunContext, result: ToolExecutionResult): ToolExecutionResult {
-    let materializedResult: ToolExecutionResult
+    // A detached error envelope replaces an invalid candidate before
+    // the finalizer runs. Failure after finalization cannot rerun the hook.
+    const fallback = (error: unknown) => this.materializeFinalResult(toolErrorResult(error))
+    const materializedResult = dshMaterialization(false, () => this.materializeFinalResult(result), fallback)
+    let finalResult = dshMaterialization(true,
+      () => this.materializeFinalResult(this.applyFinalContent(exec, materializedResult)), fallback)
     try {
-      materializedResult = this.materializeFinalResult(result)
-    } catch (error: unknown) {
-      materializedResult = this.materializeFinalResult(toolErrorResult(error))
-    }
-    let finalResult: ToolExecutionResult
-    try {
-      finalResult = this.materializeFinalResult(this.applyFinalContent(exec, materializedResult))
-    } catch (error: unknown) {
-      finalResult = this.materializeFinalResult(toolErrorResult(error))
+      this.ctx[Context.root].fiber._disposables.toolControl().finish(exec,finalResult)
+    } catch (error) {
+      if (!(error instanceof StaleChildResult)) throw error
+      // Parent cancellation revokes publication. Preserve only the cancellation
+      // diagnostic, never a stale value, attachment or deferred context.
+      const cancellation = finalResult.isError && finalResult.error.info?.code === TOOL_ABORTED
+        ? cancellationErrorResult(new Error(finalResult.error.message), true)
+        : this.cancellationResult(exec)
+      finalResult = this.materializeFinalResult(cancellation)
     }
     this.notifyResult(exec, finalResult)
     return finalResult
@@ -526,9 +567,10 @@ export class ToolExecutionPipeline {
   /** Apply the snapshotted tool-owned content transform without exposing other result fields. */
   private applyFinalContent(exec: ToolRunContext, result: ToolExecutionResult): ToolExecutionResult {
     const finalizeContent = this.contentFinalizers.get(exec)
-    if (finalizeContent === undefined) return result
-    const content = finalizeContent(exec, result)
-    return content === undefined ? result : { ...result, content }
+    const content = finalizeContent?.(exec, result)
+    return dshApplyFinalContent(finalizeContent !== undefined, content) && content !== undefined
+      ? { ...result, content }
+      : result
   }
 
   /** Notify observers without exposing a mutation or error channel into the outcome. */
@@ -543,14 +585,8 @@ export class ToolExecutionPipeline {
     const callbacks = this.ctx.events.dispatch('emit', [
       scopeTarget(this.tools, exec.agent), 'tools/result', exec, result,
     ])
-    for (const callback of callbacks) {
-      try {
-        const returned: unknown = callback(exec, result)
-        void Promise.resolve(returned).catch(reportFailure)
-      } catch (error: unknown) {
-        reportFailure(error)
-      }
-    }
+    // Result observers own diagnostics, but cannot resume or reject settlement.
+    publishDshObservers(callbacks, callback => callback(exec, result), (_kind, error) => reportFailure(error))
   }
 
   /**
@@ -620,12 +656,24 @@ export class ToolExecutionPipeline {
    * Runs inside `execute`'s outer try/catch (a throwing listener → isError).
    */
   private async postExecute(exec: ToolExecution, result: ToolExecutionResult): Promise<ToolExecutionResult> {
+    // Policy supplies replacements for this snapshot. Taking the snapshot
+    // before the await keeps mutations by observers out of the body envelope.
+    const dispatched = result.isError && result.error !== undefined
+      ? { ...result, content: [...result.content], error: { ...result.error } }
+      : { ...result, content: [...result.content] }
+    const bodyContexts = dispatched.additionalContexts?.slice() ?? []
     const decision = await this.ctx.waterfall(
       scopeTarget(this.tools, exec.agent), 'tools/post-execute', exec, result,
       () => Promise.resolve<PostToolDecision>({ kind: 'accept' }),
     )
     const decisionContexts = decision.additionalContexts ?? []
+    const content = decision.kind === 'accept' ? decision.content : undefined
+    const envelope = this.ctx[Context.root].fiber._disposables.toolControl().resultEnvelope(
+      decision.kind === 'block', dispatched.isError, Object.hasOwn(decision, 'value'),
+      Object.hasOwn(decision, 'content'), content !== undefined,
+    )
     if (decision.kind === 'block') {
+      if (envelope !== 3n) throw new Error('Invalid blocked result envelope')
       const message = failureMessageFromContent(decision.feedback)
       return this.markCanonical(exec, {
         content: decision.feedback,
@@ -634,17 +682,17 @@ export class ToolExecutionPipeline {
         ...decisionContexts.length > 0 ? { additionalContexts: decisionContexts } : {},
       })
     }
-    if (Object.hasOwn(decision, 'content') && Object.hasOwn(decision, 'value')) {
+    if (envelope === 4n) {
       throw new TypeError('tools/post-execute accept decision cannot replace both value and content')
     }
     const additionalContexts = [
-      ...result.additionalContexts ?? [],
+      ...bodyContexts,
       ...decisionContexts,
     ]
-    if (Object.hasOwn(decision, 'value')) {
-      if (result.isError) {
-        throw new TypeError('tools/post-execute cannot replace the value of a failed result')
-      }
+    if (envelope === 5n) {
+      throw new TypeError('tools/post-execute cannot replace the value of a failed result')
+    }
+    if (envelope === 2n) {
       const replaced = this.createSuccessResult(exec, this.dispatchedDefinition(exec), decision.value)
       return this.markCanonical(exec, {
         ...replaced,
@@ -652,25 +700,25 @@ export class ToolExecutionPipeline {
       })
     }
     return this.markCanonical(exec, {
-      ...result,
-      ...decision.content !== undefined ? { content: decision.content } : {},
+      ...dispatched,
+      ...envelope === 1n && content !== undefined ? { content } : {},
       ...additionalContexts.length > 0 ? { additionalContexts } : {},
     })
   }
 
-  /** Registry-normalized results and the exact dispatch that validated each value. */
-  private readonly canonicalResults = new WeakMap<object, ToolExecutionToken>()
-
   /** Mark one registry-normalized result as canonical only for its owning dispatch. */
   private markCanonical<T extends ToolExecutionResult>(exec: ToolExecution, result: T): T {
-    this.canonicalResults.set(result, exec.token)
+    this.ctx[Context.root].fiber._disposables.toolControl().canonical(exec,result,true)
     return result
   }
 
   /** Snapshot, validate, render, and optionally project one successful body value. */
   private createSuccessResult(exec: ToolExecution, tool: ToolDefinition, candidate: unknown): ToolExecutionSuccess {
     const detached = snapshotToolValue(tool.name, candidate)
-    const violations = validateJsonSchemaValue(tool.output.schema, detached, 'value')
+    // Validate the detached value before the tool can render either projection.
+    const violations = this.ctx[Context.root].fiber._disposables.toolControl().checkOutput(
+      tool.output.schema, detached, () => validateJsonSchemaValue(tool.output.schema, detached, 'value'),
+    )
     if (violations.length > 0) throw new ToolOutputError(tool.name, violations)
     const value = deepFreeze(detached)
     let rendered: ContentBlock[]
@@ -702,7 +750,7 @@ export class ToolExecutionPipeline {
 
   /** Normalize an around-dispatch wrapper's authored result through the owning output contract. */
   private normalizeDispatchResult(exec: ToolExecution, result: ToolExecutionResult): ToolExecutionResult {
-    if (this.canonicalResults.get(result) === exec.token) return result
+    if (this.ctx[Context.root].fiber._disposables.toolControl().canonical(exec,result,false)) return result
     if (result.isError) {
       return this.markCanonical(exec, {
         isError: true,
@@ -739,32 +787,40 @@ export class ToolExecutionPipeline {
 }
 
 /** Convert one projector exception into the canonical invalid-output failure. */
-function projectionError(toolName: string, projector: 'render' | 'presentationMeta', error: unknown): ToolOutputError {
+function projectionError(toolName: string, projector: 'render' | 'presentationMeta', error: unknown, fromSnapshot = false): unknown {
+  const observed = fromSnapshot && error instanceof ToolOutputError ? 'typed-error' : 'exception'
+  const route = dshOutputRoute(true, observed)
+  if (route === DshOutputRoute.PreserveError) return error
+  if (route !== DshOutputRoute.ProjectorError) throw new Error('Invalid projector outcome route')
   return new ToolOutputError(toolName, [`output.${projector} failed: ${errorMessage(error)}`])
 }
 
 /** Snapshot one projector result before later durable-result materialization. */
 function snapshotProjection<T>(toolName: string, projector: 'render' | 'presentationMeta', candidate: T): T {
   try {
-    const detached = snapshotJsonValue(candidate)
-    if (detached === undefined) {
+    const detached = snapshotJsonValueWithContainers(candidate,dshJsonContainer,dshValueEnvelope)
+    if (dshOutputRoute(true, detached === undefined ? 'missing' : 'present') === DshOutputRoute.Missing
+      || detached === undefined) {
       throw new ToolOutputError(toolName, [`output.${projector} returned non-lossless JSON`])
     }
     return detached
   } catch (error: unknown) {
-    if (error instanceof ToolOutputError) throw error
-    throw projectionError(toolName, projector, error)
+    throw projectionError(toolName, projector, error, true)
   }
 }
 
 /** Snapshot one body or policy value into the canonical invalid-output failure class. */
 function snapshotToolValue(toolName: string, candidate: unknown): JsonValue {
   try {
-    const detached = snapshotJsonValue(candidate)
-    if (detached === undefined) throw new ToolOutputError(toolName, ['value is not lossless JSON'])
+    const detached = snapshotJsonValueWithContainers(candidate,dshJsonContainer,dshValueEnvelope)
+    if (dshOutputRoute(false, detached === undefined ? 'missing' : 'present') === DshOutputRoute.Missing) {
+      throw new ToolOutputError(toolName, ['value is not lossless JSON'])
+    }
     return detached as JsonValue
   } catch (error: unknown) {
-    if (error instanceof ToolOutputError) throw error
+    const route = dshOutputRoute(false, error instanceof ToolOutputError ? 'typed-error' : 'exception')
+    if (route === DshOutputRoute.PreserveError) throw error
+    if (route !== DshOutputRoute.SnapshotError) throw new Error('Invalid body snapshot outcome route')
     throw new ToolOutputError(toolName, [`value snapshot failed: ${errorMessage(error)}`])
   }
 }
@@ -779,7 +835,7 @@ function failureMessageFromContent(content: ContentBlock[]): string {
 
 /** Snapshot and freeze one durable tool-result projection or reject lossy data. */
 function materializePresentation<T>(candidate: T): T {
-  const detached = snapshotJsonValue(candidate)
+  const detached = snapshotJsonValueWithContainers(candidate,dshJsonContainer,dshValueEnvelope)
   if (detached === undefined) {
     throw new TypeError('tool result must be losslessly JSON-serializable')
   }

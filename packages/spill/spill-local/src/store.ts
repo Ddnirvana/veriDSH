@@ -7,7 +7,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, type BigIntStats } from 'node:fs'
 import { mkdir, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -90,6 +90,8 @@ export interface SaveTextOptions {
   suggestedName: string
   /** Full text to persist. */
   content: string
+  /** Capture identity from the exclusive writer before releasing the descriptor. */
+  observe?: (stat: BigIntStats) => void
 }
 
 /** A written spill file. */
@@ -124,6 +126,7 @@ export async function saveTextFile(options: SaveTextOptions): Promise<SavedText>
   }
   try {
     await handle.writeFile(options.content)
+    options.observe?.(await handle.stat({ bigint: true }))
   } finally {
     await handle.close()
   }

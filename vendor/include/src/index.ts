@@ -1,3 +1,4 @@
+import { DshIncludeApply } from "@deepseek-ai/cordis"
 import { type EntryChange, type EntryOptions, EntryTree, EntryGroup, isJsExpr, type SourceLocation } from '@deepseek-ai/cordis-plugin-loader'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { deepEqual } from '@deepseek-ai/cosmokit'
@@ -258,7 +259,9 @@ export class Include extends EntryTree {
   private _draining?: Promise<void>
 
   /** Only the latest intended tree is ever applied; older ones are skipped. */
-  private _pendingTree?: EntryOptions[]
+  static readonly fileEdits=new WeakMap<Context,(include:Include,tree:EntryOptions[])=>Promise<void>>()
+  private readonly applyLane = new DshIncludeApply()
+  private _pendingTree?: { tree: EntryOptions[]; index: PatchIndex; fromFile: boolean; revision: bigint }
   private _applyTask?: Promise<void>
 
   private _disposed = false
@@ -315,6 +318,7 @@ export class Include extends EntryTree {
   }
 
   async stop() {
+    this.applyLane.retire()
     this._disposed = true
     this._pendingTree = undefined
     // Flush what the user last did before the tree goes away; this is also the
@@ -463,8 +467,9 @@ export class Include extends EntryTree {
       }
     }
 
+    const editedFile=!!this.cache
     this.cache = { content, data, syntax }
-    this._scheduleApply()
+    this._scheduleApply(editedFile)
     // the file changed while tree-side changes were pending: write the merge
     if (this.journal.size) this.dirtyWrite = true
   }
@@ -661,19 +666,47 @@ export class Include extends EntryTree {
     assign(data, null)
   }
 
-  private _scheduleApply() {
-    if (this._disposed || !this.cache) return
-    const { data, index } = applyPatches(this.cache.data, this.config.patches, this.warn)
-    this.index = index
-    this._pendingTree = applyJournal(data, this.journal, undefined, this.warn)
-    this._applyTask ??= (async () => {
+  projectProfile(config: Include.Config) {
+    const source = this.applyLane.source(this.cache !== undefined, config.patches !== undefined)
+    if (source === 0 || !this.cache) throw new Error("Include is unavailable during reload")
+    ensureInsertIds(config.patches,id=>!!this.store[id])
+    return applyJournal(applyPatches(this.cache.data,source === 2 ? config.patches : undefined,this.warn).data,this.journal,undefined,this.warn)
+  }
+
+  private _scheduleApply(fromFile=false) {
+    const source = this.applyLane.source(this.cache !== undefined, this.config.patches !== undefined)
+    if (source === 0 || !this.cache) return
+    const {data: tree, index} = applyPatches(this.cache.data, source === 2 ? this.config.patches : undefined, this.warn)
+    const candidate = applyJournal(tree, this.journal, undefined, this.warn)
+    this._pendingTree = { tree: candidate, index, fromFile, revision: this.applyLane.offer() }
+    if (this._applyTask) return
+    const { release } = this.applyLane.open()
+    this._applyTask = (async () => {
+      // Install the joinable promise before invoking a child factory.
+      await Promise.resolve()
       try {
         while (this._pendingTree) {
-          const tree = this._pendingTree
+          const { tree, index, fromFile, revision } = this._pendingTree
           this._pendingTree = undefined
-          await this.root.update(tree)
+          const check=fromFile && Include.fileEdits.get(this.ctx[Context.root])
+          this.applyLane.claim(revision)
+          const previous = this.index
+          if (!check) this.index = index
+          let accepted = false
+          try {
+            if (check) {
+              try {await check(this,tree); accepted = true} catch(error) {this.ctx.logger.warn(error)}
+            } else {
+              await this.root.update(tree)
+              accepted = true
+            }
+          } finally {
+            this.index = accepted ? index : previous
+            this.applyLane.settle(revision, accepted)
+          }
         }
       } finally {
+        release()
         this._applyTask = undefined
       }
     })()

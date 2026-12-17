@@ -1,3 +1,4 @@
+import { startDshObservers } from "@deepseek-ai/cordis"
 import { Context, Service } from '@deepseek-ai/cordis'
 import { isNullable } from '@deepseek-ai/cosmokit'
 import { Entry, type EntryOptions } from './entry.ts'
@@ -92,7 +93,7 @@ export class EntryGroup {
 
     // update inner plugins
     const ids = Reflect.ownKeys({ ...oldMap, ...newMap }) as string[]
-    await Promise.all(ids.map(async (id) => {
+    await Promise.all(startDshObservers(ids, async (id) => {
       if (newMap[id]) {
         await this.create(newMap[id]).catch((error) => {
           this.ctx.logger.error(error)

@@ -1,3 +1,4 @@
+import { dshAccountsForWork } from '@deepseek-ai/cordis'
 /**
  * How one agent log accounts for the work it consumed.
  *
@@ -12,7 +13,7 @@
  * @module @deepseek-ai/dsh-agent/consumed-work
  */
 
-import type { SessionEvent, TurnEndReason } from '@deepseek-ai/dsh-session'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 /** How one agent log accounts for the work it consumed. */
 export interface ConsumedWork {
@@ -38,34 +39,6 @@ export interface ConsumedWorkFoldState extends ConsumedWork {
   readonly stepped: Set<number>
   /** Turns that claimed inbox input and have not closed. */
   readonly claimed: Set<number>
-}
-
-/**
- * Whether a turn that consumed input but never reached a step ends in a way
- * that accounts for that input. Only a `completed` end does not: it had
- * nothing left to run once its claim was rewritten away. A `blocked` end is
- * that input's ending too — the pre-step rejection that produced it discarded
- * the claimed messages, so the work it took will never run.
- * @param reason - the turn's recorded ending.
- * @returns whether the ending accounts for the input the turn took.
- */
-function accountsForClaim(reason: TurnEndReason): boolean {
-  switch (reason.kind) {
-    case 'completed':
-      return false
-    case 'blocked':
-    case 'aborted':
-    case 'interrupted':
-    case 'error':
-      return true
-    /* v8 ignore next 5 -- unreachable: `max-tokens` requires a step and short-circuits
-     * before this call; `forked` exists only in constructor seed history, while production
-     * callers fold an operation-owned suffix. `TurnEndReasonMap` is merge-extensible, so a
-     * backend-added variant cannot be listed; an unnameable ending over consumed input must
-     * not read as success. */
-    default:
-      return true
-  }
 }
 
 /**
@@ -117,7 +90,7 @@ export function foldConsumedWorkForEvent(state: ConsumedWorkFoldState | undefine
       open = undefined
       const hadStep = stepped.delete(turn)
       const hadClaim = claimed.delete(turn)
-      if (hadStep || (hadClaim && accountsForClaim(reason))) {
+      if (dshAccountsForWork(hadStep, hadClaim, reason.kind === 'completed')) {
         end = event
         // Anything dropped before this turn closed is what its own ending
         // reports; only a later drop is still unaccounted for.

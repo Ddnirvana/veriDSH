@@ -1,3 +1,4 @@
+import { dshKeepBundle, dshAddBundle } from '@deepseek-ai/cordis'
 /** Installed profile dependencies and their bundle activation after package-manager operations. */
 
 import { join } from 'node:path'
@@ -113,9 +114,9 @@ export function reconcileProfilePlugins(options: ProfilePluginLocation & {
     ? options.before.dependencies.filter(dependency => dependency.bundle && !dependency.enabled).map(dependency => dependency.name)
     : [])
   const previous = after.manifest.dsh?.profile?.bundles ?? []
-  const bundles = previous.filter(name => !(beforeNames.has(name) || afterNames.has(name)) || bundleNames.has(name))
+  const bundles = previous.filter(name => dshKeepBundle(beforeNames.has(name) || afterNames.has(name), bundleNames.has(name)))
   for (const dependency of after.dependencies) {
-    if (dependency.bundle && !disabled.has(dependency.name) && !bundles.includes(dependency.name)) {
+    if (dshAddBundle(dependency.bundle, disabled.has(dependency.name), bundles.includes(dependency.name))) {
       assertBundlePlatform(bundleManifest(options, dependency.name)?.dsh?.bundle?.platforms, process.platform)
       bundles.push(dependency.name)
     }

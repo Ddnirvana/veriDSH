@@ -1,3 +1,5 @@
+import { dshSurfaceMarker, dshJournalNumber } from '@deepseek-ai/cordis'
+import { dshSurfaceEventPayload } from '@deepseek-ai/cordis'
 /**
  * Surface layer on top of the session event log: an ordered view of events
  * that produce LLM messages. The append-only log remains the source of truth.
@@ -130,7 +132,7 @@ export function deriveEventMessage(
     // Ordinary prompts and injected context retain producer-owned framing.
     // See Derived history in packages/core/session/README.md.
     case 'user/message': {
-      return event.data
+      return dshSurfaceEventPayload(event, undefined) === 1 ? event.data : null
     }
     // Empty system and developer nodes retain their surface positions without
     // adding wire messages. An empty assistant event hosts a max-tokens step's
@@ -138,7 +140,7 @@ export function deriveEventMessage(
     case 'system/message':
     case 'developer/message':
     case 'assistant/message': {
-      if (event.data.message.content.length === 0) return null
+      if (dshSurfaceEventPayload(event, event.data.message.content) !== 2) return null
       return event.data.message
     }
     case 'tool/result': {
@@ -262,10 +264,7 @@ export interface SessionSurface {
 
 /** Whether a runtime value is a non-negative safe event sequence. */
 function isEventSeq(value: unknown): value is SessionSeq {
-  return typeof value === 'number'
-    && Number.isSafeInteger(value)
-    && value >= 0
-    && !Object.is(value, -0)
+  return dshJournalNumber(value, 2)
 }
 
 /** Whether a runtime value is the exact positional-replacement shape. */
@@ -283,29 +282,20 @@ function isReplaceOp(value: object): value is Extract<SurfaceOp, { op: 'replace'
 /** Validate event-local surface eligibility and return its operation. */
 function surfaceOpOf(event: SessionEvent): SurfaceOp | undefined {
   const raw: { surfaceOp?: unknown; sourceEventSeqs?: unknown } = event
-  if (!isSurfaceEligibleType(event.type)) {
-    // Unknown ignorable records retain opaque metadata without affecting history.
-    if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable === true) return
-    if (raw.surfaceOp !== undefined) {
-      throw new Error(`session event "${event.type}" is not surface-eligible and cannot carry surfaceOp`)
-    }
-    if (raw.sourceEventSeqs !== undefined) {
-      throw new Error(`session event "${event.type}" is not surface-eligible and cannot carry sourceEventSeqs`)
-    }
-    return
-  }
   const op = raw.surfaceOp
-  if (op === undefined) {
-    throw new Error(`session event "${event.type}" is surface-eligible and requires a surfaceOp marker`)
-  }
-  if (op === 'append') return op
-  if (op === null || typeof op !== 'object' || Array.isArray(op)) {
-    throw new Error(`session event "${event.type}" carries an invalid surfaceOp`)
-  }
-  if (!isReplaceOp(op)) {
+  // An ignorable foreign record has no authority over the current surface.
+  const route = dshSurfaceMarker(isSurfaceEligibleType(event.type), KNOWN_SESSION_EVENT_TYPES.has(event.type),
+    event.ignorable === true, op, raw.sourceEventSeqs)
+  if (route === 0) return
+  if (route === 1) throw new Error(`session event "${event.type}" is not surface-eligible and cannot carry surfaceOp`)
+  if (route === 2) throw new Error(`session event "${event.type}" is not surface-eligible and cannot carry sourceEventSeqs`)
+  if (route === 3) throw new Error(`session event "${event.type}" is surface-eligible and requires a surfaceOp marker`)
+  if (route === 4) return 'append'
+  if (route !== 5) throw new Error(`session event "${event.type}" carries an invalid surfaceOp`)
+  if (!isReplaceOp(op as object)) {
     throw new Error(`session event "${event.type}" carries an invalid replace surfaceOp`)
   }
-  return op
+  return op as SurfaceOp
 }
 
 /**

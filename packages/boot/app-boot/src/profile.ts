@@ -1,3 +1,4 @@
+import { dshBundleAdmission } from '@deepseek-ai/cordis'
 /**
  * Profile discovery, initialization, and patch-layer composition for the
  * `dsh --profile` launcher family.
@@ -795,13 +796,13 @@ export function loadProfileDirectory(
       const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
       const bundleManifest = readProfileManifest(binName, packageDir)
       const bundle = bundleManifest.dsh?.bundle
-      if (bundle === undefined) {
+      if (dshBundleAdmission(bundle !== undefined) === 0 || bundle === undefined) {
         throw new Error(`${binName}: profile bundle ${JSON.stringify(packageName)} declares no dsh.bundle in its package.json`)
       }
       assertBundlePlatform(bundle.platforms, process.platform)
       // A bundle is not a plugin row, so row admission never reads its own dsh requirements.
       const issue = evaluatePluginCompatibility(bundleManifest, exemptions)
-      if (issue !== undefined && !issue.exempted) throw new Error(pluginCompatibilityWarning(issue))
+      if (issue !== undefined && dshBundleAdmission(true, true, issue.exempted) === 1) throw new Error(pluginCompatibilityWarning(issue))
       const patchPaths = bundlePatchPaths(packageDir, bundle)
       const patches = patchPaths.flatMap(patchPath => loadOverlayPatches(binName, patchPath))
       layers.push({ packageName, packageDir, patchPaths, patches })

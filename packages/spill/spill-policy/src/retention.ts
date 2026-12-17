@@ -1,3 +1,4 @@
+import { dshContentRetention } from '@deepseek-ai/cordis'
 /** Ordered head/tail retention of text and indivisible images. @module @deepseek-ai/dsh-spill-policy/retention */
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 
@@ -17,7 +18,7 @@ function textSlice(text: string, length: number, tail: boolean): string {
   let cut = tail ? text.length - length : length
   const previous = text.charCodeAt(cut - 1)
   const current = text.charCodeAt(cut)
-  if (previous >= 0xd800 && previous <= 0xdbff && current >= 0xdc00 && current <= 0xdfff) {
+  if (dshContentRetention.splitsSurrogate(previous, current)) {
     cut += tail ? 1 : -1
   }
   return tail ? text.slice(cut) : text.slice(0, cut)
@@ -30,7 +31,7 @@ function fitText(text: string, budget: number, tail: boolean, price: (block: Ret
   while (low < high) {
     const middle = Math.ceil((low + high) / 2)
     const candidate = textSlice(text, middle, tail)
-    if (candidate.length === 0 || price({ type: 'text', text: candidate }) <= budget) low = middle
+    if (candidate.length === 0 || dshContentRetention.debit(budget, price({ type: 'text', text: candidate })) !== undefined) low = middle
     else high = middle - 1
   }
   return textSlice(text, low, tail)
@@ -53,16 +54,16 @@ export function retainContent(
   const head: RetainableBlock[] = []
   const tail: RetainableBlock[] = []
   let first = 0
-  let last = content.length - 1
+  let end = content.length
   let headCharacters = 0
-  let remaining = Math.ceil(budget / 2)
-  while (first <= last) {
+  let remaining = dshContentRetention.half(budget, false)
+  while (first < end) {
     const block = content[first] as RetainableBlock
-    const cost = price(block)
-    if (cost <= remaining) {
+    const balance = dshContentRetention.debit(remaining, price(block))
+    if (balance !== undefined) {
       head.push(block)
-      remaining -= cost
-      first++
+      remaining = balance
+      first = dshContentRetention.advance(first, end, false)
       continue
     }
     if (block.type === 'text') {
@@ -72,17 +73,20 @@ export function retainContent(
     }
     break
   }
-  remaining = Math.floor(budget / 2)
-  while (last >= first) {
+  remaining = dshContentRetention.half(budget, true)
+  while (first < end) {
+    // The verified frontier visits only an unretained edge. A shared
+    // text block is priced after removing the retained prefix.
+    const last = dshContentRetention.advance(first, end, true)
     const original = content[last] as RetainableBlock
     const block = last === first && original.type === 'text'
       ? { type: 'text' as const, text: original.text.slice(headCharacters) }
       : original
-    const cost = price(block)
-    if (cost <= remaining) {
+    const balance = dshContentRetention.debit(remaining, price(block))
+    if (balance !== undefined) {
       tail.push(block)
-      remaining -= cost
-      last--
+      remaining = balance
+      end = last
       continue
     }
     if (block.type === 'text') {

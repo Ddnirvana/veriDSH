@@ -1,3 +1,4 @@
+import { trackDshContext, planDshContext } from '@deepseek-ai/cordis'
 /**
  * Durable admission state for the dynamic runtime-context snapshot.
  * @module @deepseek-ai/dsh-agent-loop/runtime-context
@@ -56,11 +57,15 @@ export class RuntimeContextProjection {
 
     ctx.on('session/event', (subject, event) => {
       if (subject !== session) return
-      if (event.type === 'user/message' && isOwned(event.data)) {
+      const owned = event.type === 'user/message' && isOwned(event.data)
+      const replacement = isReplacementSurfaceEvent(event)
+      if (!owned && !replacement) return
+      const current = this.retained
+      const action = trackDshContext(owned, owned && session.surface.nodes.includes(event.seq),
+        current != null, replacement && current != null && !session.surface.nodes.includes(current.seq))
+      if (action === 1 && event.type === 'user/message') {
         this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
-      } else if (this.retained
-        && isReplacementSurfaceEvent(event)
-        && event.sourceEventSeqs?.includes(this.retained.seq) === true) {
+      } else if (action === 2) {
         this.retained = null
       }
     })
@@ -75,8 +80,8 @@ export class RuntimeContextProjection {
    */
   project(sections: readonly ContextSnapshotSection[]): UserMessage | undefined {
     const previous = this.retained?.sections
-    if (this.retained === undefined && sections.length === 0) return
-    if (previous !== undefined && deepEqualJson(previous, sections)) return
+    if (planDshContext(this.retained !== undefined, sections.length === 0,
+      previous !== undefined && deepEqualJson(previous, sections)) === 0) return
     const intro = this.retained === undefined
       ? 'The following information describes your current session:'
       : 'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.'

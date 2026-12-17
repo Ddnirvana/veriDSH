@@ -1,8 +1,10 @@
+import { typedTool } from './mcp-arguments.ts'
 /** Unified JSON-value schema DSL, inference, compilation, and tool definition helpers. @module dsh-tools/schema */
 
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, ToolSchema } from '@deepseek-ai/dsh-llm'
-import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+import { snapshotJsonValueWithContainers } from '@deepseek-ai/dsh-util-values'
+import { dshJsonContainer, dshValueEnvelope } from '@deepseek-ai/cordis'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { ToolDefinition, ToolHostMode, ToolExecution, ToolExecutionResult, ToolGuidance, ToolRunContext, ToolResult } from './contracts.ts'
 import { assertSupportedJsonSchema, isJsonSchemaRecord, isPlainJsonArray, JsonSchemaError, validateJsonSchemaValue } from './json-schema.ts'
@@ -635,7 +637,7 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
       return userIsConcurrencySafe(args as InferArgs<S>)
     }
   }
-  return tool
+  return typedTool(tool)
 }
 
 /**
@@ -646,7 +648,7 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
  */
 export function projectToolSchema(definition: ToolDefinition, detachParameters: boolean): ToolSchema {
   const { name, description, parameters, deferLoading } = definition
-  const detached = detachParameters ? snapshotJsonValue(parameters) : parameters
+  const detached = detachParameters ? snapshotJsonValueWithContainers(parameters, dshJsonContainer, dshValueEnvelope) : parameters
   if (detached === undefined) throw new Error(`tool "${name}" parameters must be lossless JSON before schema projection`)
   return { name, description, parameters: detached, ...deferLoading === true ? { deferLoading } : {} }
 }

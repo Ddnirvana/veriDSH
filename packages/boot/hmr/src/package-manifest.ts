@@ -1,3 +1,4 @@
+import { DshManifestRefresh, dshManifestResolutionCaches, dshQualifyModuleRequest } from '@deepseek-ai/cordis'
 /** Expire Node's cached package configuration for package directories whose manifest changed. */
 import { isUtf8 } from 'node:buffer'
 import { readFileSync, realpathSync } from 'node:fs'
@@ -132,10 +133,11 @@ interface ImportContext {
 
 /** Package directories whose manifests are read from disk instead of Node's native cache. */
 export class PackageManifests {
+  private readonly refreshGeneration = new DshManifestRefresh()
   private readonly directories = new Set<string>()
-  private readonly configurations = new Map<string, Configuration | undefined>()
+  private readonly configurations = new Map<string, { revision: bigint; value: Configuration | undefined }>()
   /** Real directory of each directory a lookup reached; linked consumers name a package by its link path. */
-  private readonly realDirectories = new Map<string, string>()
+  private readonly realDirectories = new Map<string, { revision: bigint; value: string }>()
   private native: NativeAccess | undefined
   private rawBinding!: PackageBinding
   private rawReader!: PackageReader
@@ -150,19 +152,25 @@ export class PackageManifests {
   invalidate(manifest: string): void {
     const native = this.installPackageHooks()
     const directory = dirname(manifest)
+    // Invalidate observations before touching Node's lookup caches. The
+    // checked refresh leaves evaluated module objects in their own cache.
+    this.refreshGeneration.refresh()
     this.directories.add(directory)
     this.configurations.clear()
     this.realDirectories.clear()
     // A package's entry may resolve outside its directory; cache keys do not record the manifests they consulted.
-    for (const key of Object.keys(native.cjs._pathCache)) Reflect.deleteProperty(native.cjs._pathCache, key)
+    if (dshManifestResolutionCaches(false) & 1) {
+      for (const key of Object.keys(native.cjs._pathCache)) Reflect.deleteProperty(native.cjs._pathCache, key)
+    }
     const directoryURL = pathToFileURL(directory).href + '/'
     const cache = captureEsmResolveCache(native, directoryURL)
     /* v8 ignore else -- asynchronous loader hooks own a separate cache; loader-thread invalidation is deferred */
-    if (cache !== undefined) Map.prototype.clear.call(cache)
+    if ((dshManifestResolutionCaches(cache !== undefined) & 2) && cache !== undefined) Map.prototype.clear.call(cache)
   }
 
   /** Restore every replaced Node method this instance installed. */
   dispose(): void {
+    this.refreshGeneration.close()
     for (const restore of this.restorers.splice(0).reverse()) restore()
     this.native = undefined
     this.realDirectories.clear()
@@ -174,13 +182,17 @@ export class PackageManifests {
 
   private isPathInInvalidatedDirectory(path: string): boolean {
     const parent = dirname(path)
-    let real = this.realDirectories.get(parent)
+    if (!this.refreshGeneration.selectReader(true)) return false
+    const revision = this.refreshGeneration.revision
+    const previous = this.realDirectories.get(parent)
+    let real = previous !== undefined && this.refreshGeneration.uses(previous.revision) ? previous.value : undefined
     if (real === undefined) {
       try { real = realpathSync(parent) } catch (_error) {
         // A missing directory keeps its configured spelling; it has no manifest to read through a link.
         real = parent
       }
-      this.realDirectories.set(parent, real)
+      if (!this.refreshGeneration.uses(revision)) return false
+      this.realDirectories.set(parent, { revision, value: real })
     }
     const target = join(real, basename(path))
     for (const directory of this.directories) if (this.isPathWithinDirectory(target, directory)) return true
@@ -209,17 +221,15 @@ export class PackageManifests {
       binding.replaceMethod('getPackageScopeConfig', this.hookBindingGetPackageScopeConfig.bind(this)),
       binding.replaceMethod('getPackageType', this.hookBindingGetPackageType.bind(this)),
       reader.replaceMethod('getNearestParentPackageJSON', this.hookReaderGetNearestParentPackageJSON.bind(this)),
-      commonJs.replaceMethod('_load', this.hookCommonJsLoad.bind(this)),
+      commonJs.replaceMethod('_load', (...args) => this.hookCommonJsLoad(native.cjs, ...args)),
     )
     return native
   }
 
-  private hookCommonJsLoad(...[request, parent, isMain, ...options]: Parameters<CommonJsModule['_load']>) {
-    const native = this.installPackageHooks()
-    // Absolute filenames bypass Node's private request cache without evicting evaluated modules.
-    const filename = request.startsWith('node:') || isBuiltin(request)
-      ? request : native.cjs._resolveFilename(request, parent, isMain)
-    return this.rawCommonJs._load.call(native.cjs, filename, parent, isMain, ...options)
+  private hookCommonJsLoad(cjs: CommonJsModule, ...[request, parent, isMain, ...options]: Parameters<CommonJsModule['_load']>) {
+    const filename = this.refreshGeneration.selectReader(true) && dshQualifyModuleRequest(request.startsWith('node:') || isBuiltin(request))
+      ? cjs._resolveFilename(request, parent, isMain) : request
+    return this.rawCommonJs._load.call(cjs, filename, parent, isMain, ...options)
   }
 
   private hookBindingReadPackageJSON(path: string, isEsm?: boolean, base?: string, specifier?: string) {
@@ -256,8 +266,13 @@ export class PackageManifests {
   }
 
   private readCachedPackageConfig(path: string, context?: ImportContext): Configuration | undefined {
-    if (!this.configurations.has(path)) this.configurations.set(path, this.readPackageConfigFromDisk(path, context))
-    return this.configurations.get(path)
+    const cached = this.configurations.get(path)
+    if (cached !== undefined && this.refreshGeneration.uses(cached.revision)) return cached.value
+    const revision = this.refreshGeneration.revision
+    const value = this.readPackageConfigFromDisk(path, context)
+    if (!this.refreshGeneration.uses(revision)) throw new Error('Package manifest changed during lookup')
+    this.configurations.set(path, { revision, value })
+    return value
   }
 
   /** A string names the first manifest outside the invalidated directories; Node answers for it. */

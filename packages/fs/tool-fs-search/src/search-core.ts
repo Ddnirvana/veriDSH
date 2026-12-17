@@ -1,3 +1,5 @@
+import { resolveDshWorkspace } from '@deepseek-ai/cordis'
+import { checkSearchRoot } from './search-root.ts'
 /**
  * Shared execution plumbing for the `glob` / `grep` search tools: the
  * package-owned `SEARCH_*` error vocabulary, one spawn helper that runs the
@@ -22,7 +24,7 @@
  */
 
 import { isAbsolute, relative, sep } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { spawnRipgrep } from '@deepseek-ai/dsh-util-ripgrep'
 export { resolveRgPath } from '@deepseek-ai/dsh-util-ripgrep'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
@@ -290,13 +292,15 @@ export async function runRipgrep(
   rawOutputMaxBytes: number,
   graceMs: number,
   stderrMaxBytes: number,
+  root = '.',
 ): Promise<RipgrepRun> {
   if (exec.signal.aborted) {
     throw new SearchError(`${toolName} was aborted before completion (tool timeout or caller cancellation)`, 'SEARCH_ABORTED')
   }
-  const workdir = exec.agent === undefined
-    ? process.cwd()
-    : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+  const workspace = await resolveDshWorkspace(ctx[Context.root].fiber._disposables.runtime, exec.agent, exec.signal,
+    (agent, signal) => ctx.workingDirectory.ensure(agent, signal))
+  const workdir = workspace.cwd ?? process.cwd()
+  await checkSearchRoot(ctx,root,workdir,workspace.signal)
   let handle: SubprocessHandle
   try {
     handle = await spawnRipgrep(ctx.subprocess, {
@@ -308,7 +312,7 @@ export async function runRipgrep(
         stderr: { maxBytes: stderrMaxBytes },
       },
       graceMs,
-      signal: exec.signal,
+      signal: workspace.signal,
     } satisfies SubprocessSpawnSpec)
   } catch (error: unknown) {
     // Node's spawn() throws synchronously for a NUL in argv, and the local

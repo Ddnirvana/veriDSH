@@ -1,3 +1,4 @@
+import { DshStream, dshReplayMetadataAligned, dshStreamKeep } from '@deepseek-ai/cordis'
 /**
  * Incremental chunk-to-message assembler. This is the single canonical assembly
  * algorithm used by the agent loop to build an assistant message from a chunk
@@ -36,6 +37,24 @@ interface PartialBlock {
  * misbehaving adapter cannot grow memory or corrupt a completed block.
  */
 export class BlockAssembler {
+  private verified:DshStream
+  constructor(agent?:object) {this.verified=new DshStream(agent)}
+  startPublication() {this.verified.startPublication()}
+  get publicationOpen() {return this.verified.publicationOpen}
+  claimPublicationEnd() {return this.verified.claimPublicationEnd()}
+  claimInterruptedBlocks(): ContentBlock[] {
+    return this.verified.interruptedIndices().map((index)=>{
+      const block=this.assemble(this.mustGet(index),index)
+      if ((block.type!=='text' && block.type!=='reasoning') || block.text!==this.verified.text(index))
+        throw new Error('Interrupted stream block differs from its verified content')
+      return block
+    })
+  }
+  seal(reason=this.finish.kind) {
+    const status=this.verified.finish(reason)
+    if (reason!=='aborted' && reason!=='error' && status!==1 && status!==2 && status!==3)
+      throw new Error('Invalid assistant stream at the DSH attempt boundary')
+  }
   private partials = new Map<number, PartialBlock>()
   private order: number[] = []
   private _usage: TokenUsage | undefined
@@ -50,6 +69,7 @@ export class BlockAssembler {
     switch (chunk.type) {
       case 'block-start': {
         if (!this.partials.has(chunk.index)) {
+          this.verified.start(chunk.index,chunk.blockType)
           this.order.push(chunk.index)
           this.partials.set(chunk.index, {
             blockType: chunk.blockType,
@@ -63,7 +83,7 @@ export class BlockAssembler {
       case 'reasoning-delta': {
         const partial = this.ensure(chunk.index, chunk.type === 'text-delta' ? 'text' : 'reasoning')
         if (partial.block) return // closed by block-end; ignore stragglers
-        partial.text += chunk.text
+        this.verified.delta(chunk.index,chunk.type==='text-delta'?'text':'reasoning',chunk.text)
         return
       }
       case 'tool-call-delta': {
@@ -71,7 +91,8 @@ export class BlockAssembler {
         if (partial.block) return // closed by block-end; ignore stragglers
         partial.toolCallId = chunk.id
         if (chunk.name) partial.toolCallName = chunk.name
-        partial.toolCallArguments += chunk.argumentsDelta
+        this.verified.tool(chunk.index,chunk.id,chunk.name)
+        this.verified.delta(chunk.index,'tool-call',chunk.argumentsDelta)
         return
       }
       case 'block-end': {
@@ -79,11 +100,16 @@ export class BlockAssembler {
         // First close wins; ignoring re-close stragglers keeps streamed output
         // and the final assembled block in agreement.
         if (partial.block) return
+        const b=chunk.block
+        if (b.type==='text' || b.type==='reasoning') this.verified.close(chunk.index,b.type,b.text)
+        if (b.type==='tool-call') this.verified.close(chunk.index,b.type,b.arguments,b.id,b.name)
         partial.block = chunk.block
         return
       }
       case 'usage': {
-        this._usage = chunk.usage
+        const u=chunk.usage
+        this.verified.usage(u.totalTokens ?? (u.inputTokens+u.outputTokens+(u.cacheReadTokens??0)+(u.cacheWriteTokens??0)))
+        this._usage = u
         return
       }
       case 'finish': {
@@ -108,13 +134,13 @@ export class BlockAssembler {
   private assemble(partial: PartialBlock, index: number): ContentBlock {
     if (partial.block) return partial.block
     switch (partial.blockType) {
-      case 'text': return { type: 'text', text: partial.text }
-      case 'reasoning': return { type: 'reasoning', text: partial.text }
+      case 'text': return { type: 'text', text: this.verified.text(index) }
+      case 'reasoning': return { type: 'reasoning', text: this.verified.text(index) }
       case 'tool-call': return {
         type: 'tool-call',
         id: partial.toolCallId ?? brandString<ToolCallId>(`call-${index}`),
         name: partial.toolCallName ?? '',
-        arguments: partial.toolCallArguments,
+        arguments: this.verified.text(index),
       }
       default: throw new Error(`cannot assemble incomplete block of type "${partial.blockType}"`)
     }
@@ -134,13 +160,12 @@ export class BlockAssembler {
    */
   private assembled(): { blocks: ContentBlock[]; replay: ReplayEnvelope | undefined } {
     const all = this.order.map(index => this.assemble(this.mustGet(index), index))
-    const kept = this.finish.kind === 'max-tokens'
-      ? all.map(block => block.type !== 'tool-call')
-      : undefined
+    // Materialize the same verified positions for content and replay metadata.
+    const kept = this.finish.kind === 'max-tokens' ? dshStreamKeep(all, true) : undefined
     const blocks = kept === undefined ? all : all.filter((_, position) => kept[position])
     const envelope = this._replayState
     if (envelope?.blocks === undefined) return { blocks, replay: envelope }
-    if (envelope.blocks.length !== all.length) return { blocks, replay: undefined }
+    if (!dshReplayMetadataAligned(all.length, envelope.blocks.length)) return { blocks, replay: undefined }
     return {
       blocks,
       replay: kept === undefined || blocks.length === all.length

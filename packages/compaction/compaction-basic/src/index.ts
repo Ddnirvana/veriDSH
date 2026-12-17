@@ -1,3 +1,4 @@
+import { beginDshOverflowRecovery, beginDshStepPressure, resetDshOverflowRecovery } from '@deepseek-ai/cordis'
 /**
  * Basic replay-aware compaction backend.
  *
@@ -155,7 +156,6 @@ export class BasicCompactionEngine extends CompactionEngine {
   readonly config: ResolvedConfig
 
   private readonly warnedPressureConfigTargets = new Set<string>()
-  private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
   private readonly answeredRoute: Promise<ProjectionHandle<AnsweredRoute>>
@@ -189,10 +189,10 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
 
     ctx.on('agent/pre-step', async (
-      { agent, signal, modelSelection },
+      { agent, turn, step, signal, modelSelection },
       next,
     ): Promise<PreStepDecision> => {
-      if (signal.aborted) return next()
+      if (signal.aborted || !beginDshStepPressure(agent, turn, step)) return next()
       const switched = switchedHeader(agent.session.requestHeader(), modelSelection)
       if (switched !== undefined) {
         // The step's route is fixed here, and the claimed input is still
@@ -227,14 +227,14 @@ export class BasicCompactionEngine extends CompactionEngine {
       return next()
     })
     ctx.on('agent/status', ({ agent, status }) => {
-      if (status === 'idle') this.overflowRetries.delete(agent)
+      if (status === 'idle') resetDshOverflowRecovery(this, agent)
     })
     // A successful response starts a fresh overflow-recovery sequence even
     // when tool calls continue the same turn into another request.
     ctx.on('session/event', (session, event) => {
       if (event.type !== 'assistant/message') return
       const agent = this.overflowAgents.get(session)
-      if (agent !== undefined) this.overflowRetries.delete(agent)
+      if (agent !== undefined) resetDshOverflowRecovery(this, agent)
     })
 
     ctx.on('agent/request-error', async (
@@ -246,10 +246,10 @@ export class BasicCompactionEngine extends CompactionEngine {
       const target = routedTarget(agent.session)
       if (target === undefined) return next()
       const policy = resolveTargetPolicy(this.config, target)
-      const retries = this.overflowRetries.get(agent) ?? 0
-      if (retries >= policy.maxOverflowRetries) return next()
-
-      const generation = agent.session.surface.replaceGeneration
+      // Pin this asynchronous recovery to one attempt in the current sequence.
+      const settle = beginDshOverflowRecovery(this, agent, policy.maxOverflowRetries,
+        agent.session.surface.replaceGeneration)
+      if (!settle) return next()
       let result: CompactionResult | null
       try {
         result = await this.compactIfNeeded(agent, 'context-overflow', signal)
@@ -259,12 +259,11 @@ export class BasicCompactionEngine extends CompactionEngine {
         // durable reduction is sufficient retry proof; do not discard it just
         // because the optional second phase threw. Cancellation still wins.
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- the signal can abort while recovery is awaited.
-        if (!signal.aborted && agent.session.surface.replaceGeneration > generation) {
+        if (settle(agent.session.surface.replaceGeneration, signal.aborted)) {
           ctx.logger.warn(
             `context-overflow compaction failed after durable surface progress: ${message}; `
             + 'retrying from the replacement surface',
           )
-          this.overflowRetries.set(agent, retries + 1)
           return { kind: 'retry' }
         }
         ctx.logger.warn(
@@ -276,10 +275,8 @@ export class BasicCompactionEngine extends CompactionEngine {
         return next()
       }
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- the signal can abort while compaction is awaited.
-      if (signal.aborted
-        || agent.session.surface.replaceGeneration <= generation) return next()
+      if (!settle(agent.session.surface.replaceGeneration, signal.aborted)) return next()
       if (result !== null) logResult(result, 'context overflow recovery')
-      this.overflowRetries.set(agent, retries + 1)
       return { kind: 'retry' }
     })
   }
@@ -415,13 +412,20 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
+    const session = agent.session
+    const store = this.ctx.sessions
+    const managed = store?.get?.(session.id) === session
     return compactSurfaceRegion(
       this.regionDependencies(),
       agent.session,
       start,
       end,
       agent,
-      { owner: 'current-turn', stability: 'whole-surface' },
+      {
+        owner: 'current-turn',
+        stability: 'whole-surface',
+        ...(managed ? { flush: async () => { await store.flush(session) } } : {}),
+      },
       signal,
     )
   }

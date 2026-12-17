@@ -10,7 +10,8 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
+import { lstat, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { type SpillLocator, SpillStore } from '@deepseek-ai/dsh-spill'
@@ -18,7 +19,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill'
 import { gatherSweepRoots, sweepSpillRoots } from './cleanup.ts'
 import type { SweepRoot, WarnFn } from './cleanup.ts'
-import { privateRoot, saveTextFile } from './store.ts'
+import { privateRoot, saveTextFile, sessionDir } from './store.ts'
 
 export { discoverDefaultRoots, sweepSpillRoots } from './cleanup.ts'
 export type { SweepOptions, SweepRoot, WarnFn } from './cleanup.ts'
@@ -147,13 +148,46 @@ export class LocalSpillStore extends SpillStore {
     return tmpdir()
   }
 
+  // Only this service can mint a read grant. A directory name alone carries
+  // just a truncated session hash and must never establish ownership.
+  private readonly receipts = new Map<string, { owner: string; dev: bigint; ino: bigint; ctime: bigint }>()
+
+  /** Validate an exact issued locator before the Wasm read-only root check.
+   * @param owner Live session identity supplied by the dispatcher.
+   * @param locator File requested by the read tool.
+   * @returns The private session directory, or undefined for a stale or foreign locator.
+   */
+  async verifiedSpillRoot(owner: string, locator: string): Promise<string | undefined> {
+    const receipt = this.receipts.get(locator)
+    if (!receipt || receipt.owner !== owner) return
+    const dir = sessionDir(this.root, owner)
+    if (dirname(locator) !== dir) return
+    try {
+      const file = await lstat(locator, { bigint: true })
+      if (!file.isFile() || file.nlink !== 1n || file.dev !== receipt.dev ||
+          file.ino !== receipt.ino || file.ctimeNs !== receipt.ctime) return
+      if (await realpath(dir) !== sessionDir(await realpath(this.root), owner)) return
+      if (this.receipts.get(locator) === receipt) return dir
+    } catch { return }
+  }
+
   async saveText(input: SaveTextSpill): Promise<SpillRef> {
+    let identity: { dev: bigint; ino: bigint; ctime: bigint } | undefined
     const saved = await saveTextFile({
+      observe: (stat) => { identity = { dev: stat.dev, ino: stat.ino, ctime: stat.ctimeNs } },
       root: this.root,
       sessionId: input.owner.sessionId,
       suggestedName: input.suggestedName,
       content: input.content,
     })
+    if (identity) {
+      // Bound the live grant table. Eviction drops authority, never the file.
+      if (this.receipts.size >= 4096) {
+        const oldest = this.receipts.keys().next()
+        if (!oldest.done) this.receipts.delete(oldest.value)
+      }
+      this.receipts.set(saved.path, { owner: input.owner.sessionId, ...identity })
+    }
     return {
       locator: brandString<SpillLocator>(saved.path),
       bytes: saved.bytes,

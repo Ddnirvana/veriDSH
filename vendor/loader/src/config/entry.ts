@@ -1,3 +1,4 @@
+import { dshLoaderFiber, dshLoaderSettled } from "@deepseek-ai/cordis"
 import { Context, Fiber, FiberState, Inject, ValidationError } from '@deepseek-ai/cordis'
 import { deepEqual, isNullable, updateVolatile, volatileEntries, type Volatile } from '@deepseek-ai/cosmokit'
 import { Loader } from '../index.ts'
@@ -8,6 +9,11 @@ import { equalExceptVolatile } from './diff.ts'
 
 /** Serialized plugin entry options stored in loader config files. */
 export interface EntryOptions {
+  /** Names of process-local resources reserved before this row's plugin factory starts. */
+  exclusiveResources?: string[]
+  /** The plugin can validate a replacement while its accepted instance serves callers. */
+  stageable?: boolean
+
   /** Stable id inside the containing entry tree. */
   id: string
   /** Module specifier imported by the entry tree. */
@@ -135,7 +141,49 @@ export class Entry {
   }
 
   /** Merge new options, restart as needed, and persist through the parent tree. */
-  async update(options: Partial<EntryOptions>, create = false, force = false) {
+  update(options: Partial<EntryOptions>, create=false, force=false, published?: {tree:EntryTree;effective:unknown}):Promise<void> {
+    if (!published) return this.updateOptions(options,create,force)
+    if (this.subtree!==published.tree || !this.fiber || create || force || Object.keys(options).join()!=="config")
+      throw new Error("Published configuration belongs to another loader tree")
+    this.options.config=options.config
+    this.fiber.adoptProfileConfig(options.config,published.effective)
+    return Promise.resolve()
+  }
+
+  /** Only a live binding can retain its volatile references through a settings edit. */
+  acceptsLiveConfig(next: EntryOptions, nested = false): boolean {
+    if (!this.fiber?.uid || this.fiber.state !== FiberState.ACTIVE) return false
+    const { config: before, ...current } = this.options
+    const { config: after, ...candidate } = next
+    if (!deepEqual(current, candidate, true)) return false
+    // Only the same ordered children may keep live references. Structural
+    // edits and provider replacements still go through shadow publication.
+    if (next.name === 'cordis:group' && this.subgroup && Array.isArray(after)) {
+      const group = this.subgroup
+      return group.data.length === after.length && after.every((row: EntryOptions, index) =>
+        row?.id === group.data[index]?.id && group.tree.store[row.id]?.acceptsLiveConfig(row, true))
+    }
+    if (next.name === 'cordis:include' && this.subtree && before && after) {
+      const { patches: oldRows, ...base } = before
+      const { patches: newRows, ...replacement } = after
+      const tree = this.subtree
+      return deepEqual(base, replacement, true) && Array.isArray(newRows) && Array.isArray(oldRows)
+        && oldRows.length === newRows.length && newRows.every((row: EntryOptions, index) => {
+          const child = tree.store[row?.id]
+          return child && oldRows[index]?.id === row.id && Object.keys(row).every(key => key === 'id' || key === 'config')
+            && Object.keys(oldRows[index]).every(key => key === 'id' || key === 'config')
+            && child.acceptsLiveConfig({ ...child.options, config: row.config })
+        })
+    }
+    // A group may restart a non-providing leaf in place. Disposing the
+    // group itself would unlink its children during the publication CAS.
+    if (nested && !this.subgroup && !this.subtree && !next.stageable
+      && !next.exclusiveResources?.length && !this.fiber._disposables.holdsExclusiveResources
+      && this.fiber.provisions.size === 0) return true
+    return equalExceptVolatile(before, after, this.fiber.runtime?.Config)
+  }
+
+  private async updateOptions(options: Partial<EntryOptions>, create:boolean, force:boolean) {
     const legacy = { ...this.options }
 
     // step 1: update options
@@ -254,16 +302,23 @@ export class Entry {
     } finally {
       this._initTask = undefined
     }
-    this.fiber?.await().catch(() => {}).finally(() => {
-      if (this.loader.getTasks().length) return
-      this.ctx.reflect.notify(['loader'])
-    })
+    const wrapper = this.fiber
+    if (wrapper === undefined) return
+    const fiber = dshLoaderFiber(wrapper, wrapper.ctx.fiber, 'lifecycle')
+    const notify = () => {
+      if (dshLoaderSettled(this.fiber === wrapper, this.loader.getTasks().length === 0)) {
+        this.ctx.reflect.notify(['loader'])
+      }
+    }
+    // Both outcomes settle the same binding. Awaiting the Fiber still
+    // reports the activation error to its owner.
+    void fiber.await().then(notify, notify).catch(error => this.ctx.logger.error(error))
   }
 
   private async _init() {
     let moduleNamespace: unknown
     try {
-      moduleNamespace = await this.parent.tree.import(this.options.name, this.getOuterStack)
+      moduleNamespace = await this.loader.rejectedProfileEntries.importEntry(this,()=>this.parent.tree.import(this.options.name, this.getOuterStack))
     } catch (error) {
       this._reportImport(error)
       return

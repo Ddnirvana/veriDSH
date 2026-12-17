@@ -1,3 +1,4 @@
+import { dshPhysicalHeader, dshDecodedHeader } from '@deepseek-ai/cordis'
 /**
  * Durable whole-generation publication for JSONL Session artifacts.
  *
@@ -439,16 +440,16 @@ async function decodeStreamingMigration(
   }
 
   const { frames, tornStart } = scanZstdFrames(bytes)
-  if (frames.length === 0) throw new Error('empty or header-less Zstandard session log')
+  if (!dshPhysicalHeader(frames.length)) throw new Error('empty or header-less Zstandard session log')
   const decoder = createZstdFrameDecoder()
   try {
     const decoded = decoder.decode(bytes, frames)
     const first = decoded.next()
     /* v8 ignore next -- a non-empty structural frame list yields once or throws. */
-    if (first.done) throw new Error('empty or header-less Zstandard session log')
-    assertIndependentHeaderFrame(first.value)
+    const decodedHeader = dshDecodedHeader(frames.length, first)
+    assertIndependentHeaderFrame(decodedHeader)
     const stream = await startMigrationStream(
-      first.value,
+      decodedHeader,
       sourceVersion,
       format,
       validateHistoricalHeader,
@@ -587,16 +588,16 @@ function decodeCurrentGeneration(
     return finishCurrentGenerationScan(scanner)
   }
   const { frames, tornStart } = scanZstdFrames(bytes)
-  if (frames.length === 0) throw new Error('empty or header-less Zstandard session log')
+  if (!dshPhysicalHeader(frames.length)) throw new Error('empty or header-less Zstandard session log')
   if (tornStart !== undefined) throw new Error('current session generation has a torn physical tail')
   const decoder = createZstdFrameDecoder()
   try {
     const plaintext = decoder.decode(bytes, frames)
     const header = plaintext.next()
     /* v8 ignore next -- a non-empty structural frame list yields once or throws. */
-    if (header.done) throw new Error('empty or header-less Zstandard session log')
-    assertIndependentHeaderFrame(header.value)
-    const scanner = new SessionLogScanner(header.value, 'strict')
+    const decodedHeader = dshDecodedHeader(frames.length, header)
+    assertIndependentHeaderFrame(decodedHeader)
+    const scanner = new SessionLogScanner(decodedHeader, 'strict')
     for (const chunk of plaintext) scanner.write(chunk)
     return finishCurrentGenerationScan(scanner)
   } finally {

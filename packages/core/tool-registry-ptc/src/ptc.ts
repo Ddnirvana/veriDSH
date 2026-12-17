@@ -1,3 +1,5 @@
+import { dshPtcLogCapacity } from '@deepseek-ai/cordis'
+import { canStartDshTool, DshBatchDrain, DshPtcDrive, DshPtcExecution, dshPtcDriveAction, isDshPtcCallerCancellation, sealDshToolInventory } from '@deepseek-ai/cordis'
 /**
  * Shared program transport. Programs call their admitted tools through nested
  * executions scheduled under the native concurrency contract; each sub-dispatch
@@ -407,14 +409,15 @@ export function createRunCodeTransport(
           })
           policy = { ...confined, mode: approvedMode }
         }
-        const cwd = await resolveWorkingDirectory(ctx, { ...exec, signal: callSignal })
-        callSignal.throwIfAborted()
+        const execution = new DshPtcExecution(callSignal)
+        const cwd = await execution.prepare(signal => resolveWorkingDirectory(ctx, { ...exec, signal }))
 
         const runController = new AbortController()
         let workspaceSwitch: AbortController | undefined
         const onOuterAbort = (): void => {
           // session/event is published synchronously inside the dispatch body, so this store holds the tool that committed the switch.
           if (callSignal.reason instanceof WorkspaceRootChanged) workspaceSwitch = dispatchScope.getStore()
+          else ctx[symbols.root].fiber._disposables.toolControl().cancelWorker(exec)
           runController.abort(callSignal.reason)
         }
         callSignal.addEventListener('abort', onOuterAbort, { once: true })
@@ -452,12 +455,12 @@ export function createRunCodeTransport(
         }
         const pendingQueue: PendingDispatch[] = []
         const inFlight = new Set<Promise<void>>()
+        const bodies = new DshBatchDrain()
         /** Tracked settle-event side work (log-content listener + append), drained at run settlement. */
         const logWork = new Set<Promise<void>>()
         const commitQueue: PendingDispatch[] = []
         let exclusiveActive = false
-        let driving = false
-        let driverRun: Promise<void> = Promise.resolve()
+        const driver = new DshPtcDrive()
         let wake: (() => void) | undefined
         const wakeup = (): void => {
           const release = wake
@@ -472,16 +475,21 @@ export function createRunCodeTransport(
          * empty-queues/empty-pool state is quiescence.
          */
         const drive = (): Promise<void> => {
-          if (driving) return driverRun
-          driving = true
-          driverRun = (async () => {
+          const pass = driver.enter()
+          if (pass.kind === 'join') return pass.promise
+          // A synchronous preparation callback can request the driver again.
+          // The verified lease and its promise are already published.
+          const work = (async () => {
             try {
               for (;;) {
                 // Create the wakeup promise before inspecting state so a settle or submission arriving
                 // between the checks and the await below cannot be lost.
                 const signal = new Promise<void>((resolve) => { wake = resolve })
                 const commitHead = commitQueue[0]
-                if (commitHead !== undefined && commitHead.settled) {
+                const head = pendingQueue[0]
+                const action = dshPtcDriveAction(commitHead?.settled === true, head !== undefined,
+                  runController.signal.aborted, commitHead !== undefined, inFlight.size > 0)
+                if (action === 1 && commitHead !== undefined) {
                   commitQueue.shift()
                   await commitHead.commit()
                   // The barrier covers post-execute: later starts wait for the
@@ -489,17 +497,15 @@ export function createRunCodeTransport(
                   if (commitHead.mode === 'exclusive') exclusiveActive = false
                   continue
                 }
-                const head = pendingQueue[0]
-                if (head !== undefined) {
-                  if (runController.signal.aborted) {
-                    pendingQueue.shift()
-                    head.abandon()
-                    continue
-                  }
+                if (action === 2 && head !== undefined) {
+                  pendingQueue.shift()
+                  head.abandon()
+                  continue
+                }
+                if (action === 3 && head !== undefined) {
                   // Reclassify at start time (fail-closed on registry changes).
                   const mode = head.classify()
-                  const capacity = !exclusiveActive
-                    && (mode === 'exclusive' ? inFlight.size === 0 : inFlight.size < maxParallel)
+                  const capacity = canStartDshTool(exclusiveActive, 0, 1, inFlight.size, mode === 'exclusive' ? 1 : maxParallel)
                   if (capacity) {
                     if (mode === 'exclusive') exclusiveActive = true
                     head.mode = mode
@@ -507,8 +513,11 @@ export function createRunCodeTransport(
                     // Joined before start() so the commit cursor sees submission
                     // order; nothing commits it until `settled` flips.
                     commitQueue.push(head)
-                    await head.start()
+                    // Keep the lease through ordered preparation and native body completion.
+                    const release = bodies.hold()
+                    try { await head.start() } catch (error) { release(); throw error }
                     const flight: Promise<void> = head.flight.finally(() => {
+                      release()
                       inFlight.delete(flight)
                       wakeup()
                     })
@@ -516,25 +525,28 @@ export function createRunCodeTransport(
                     continue
                   }
                 }
-                if (pendingQueue.length === 0 && commitQueue.length === 0 && inFlight.size === 0) return
+                if (action === 0) return
                 await signal
               }
             } finally {
-              driving = false
               wake = undefined
+              pass.leave()
             }
           })()
-          return driverRun
+          void work.then(pass.resolve, pass.reject)
+          return pass.promise
         }
         /** Every dispatch settled AND committed; nothing can start (the run is aborted at call time). */
         const drainDispatches = async (): Promise<void> => {
           // The abort already fired: the driver abandons queued-unstarted
           // entries, awaits the live pool, and drains the ordered commit lane —
           // including a commit already in progress when the program returned.
-          await drive()
-          // Every settle event is appended inside the open run_code turn
-          // (tasks self-remove on settlement).
-          while (logWork.size > 0) await Promise.allSettled([...logWork])
+          try { await drive() } finally {
+            if (inFlight.size > 0) await Promise.allSettled([...inFlight])
+            // Keep settle events inside the open run_code turn, including on driver failure.
+            while (logWork.size > 0) await Promise.allSettled([...logWork])
+            bodies.finish()
+          }
         }
 
         // Read through a call, not a bare property: the abort state genuinely
@@ -596,7 +608,15 @@ export function createRunCodeTransport(
                 : { isError: false, value: programValue ?? result.value, content: result.content, imageRemoved })
               const agent = exec.agent
               if (agent === undefined) return
-              const task: Promise<void> = (async () => {
+              // Resolve the binding first, then reserve the log lane before
+              // invoking a hook that can suspend or reenter the executor.
+              if (!dshPtcLogCapacity(logWork.size, maxParallel)) {
+                throw new Error('PTC log lane advanced before it drained')
+              }
+              const completion = Promise.withResolvers<void>()
+              const task = completion.promise.finally(() => { logWork.delete(task) })
+              logWork.add(task)
+              void (async () => {
                 // The listener may replace the durable copy with a preview and
                 // locator; the program's value and model-visible result are
                 // untouched.
@@ -621,8 +641,7 @@ export function createRunCodeTransport(
                   content: logged,
                   ...result.meta === undefined ? {} : { meta: result.meta },
                 })
-              })().finally(() => { logWork.delete(task) })
-              logWork.add(task)
+              })().then(completion.resolve, completion.reject)
             }
             pendingQueue.push({
               flight: Promise.resolve(),
@@ -644,7 +663,7 @@ export function createRunCodeTransport(
                 // Ordered prepare runs INSIDE the driver lane: the next entry's
                 // pre-execute waits for this resolution, as under the native
                 // scheduler. Only the launched body below overlaps.
-                const prepared = await executor.prepare(input)
+                const prepared = await executor.prepare(input,exec.token)
                 if (prepared.kind === 'dispatch') {
                   this.flight = dispatchScope.run(controller, () => executor.dispatch(prepared.exec)).then((dispatchOutcome) => {
                     parked = { kind: dispatchOutcome.kind, exec: prepared.exec, result: dispatchOutcome.result }
@@ -744,7 +763,7 @@ export function createRunCodeTransport(
         const functions: Record<string, PtcBindingFunction> = Object.create(null) as Record<string, PtcBindingFunction>
         // Bindings come from the owning registry, pinned to the call's model step when it has one.
         const schemas = entry.bindings(exec).map(definition => projectToolSchema(definition, true))
-        for (const schema of schemas) {
+        for (const schema of sealDshToolInventory(schemas, schema => schema.name)) {
           Object.defineProperty(functions, schema.name, { enumerable: true, value: binding(deepFreeze(schema)) })
         }
 
@@ -752,7 +771,8 @@ export function createRunCodeTransport(
         try {
           let result: PtcRunResult
           try {
-            stateOwner = policy?.mode === standingPolicy?.mode ? exec.agent : undefined
+            execution.requireLive()
+            stateOwner = execution.retainedOwner(exec.agent, standingPolicy?.mode, policy?.mode)
             if (stateOwner !== undefined) {
               const agent = stateOwner
               const state = retainedProgram(agent, toolName, false)
@@ -791,7 +811,9 @@ export function createRunCodeTransport(
             })
             maxSubCalls = spec.timeoutMs === null ? Infinity
               : Math.floor(spec.timeoutMs / 60_000 * maxSubCallsPerMinute)
+            execution.requireLive()
             result = await runtime.run(spec)
+            if (result.error?.kind === 'timeout' || result.error?.kind === 'abort') ctx[symbols.root].fiber._disposables.toolControl().cancelWorker(exec)
           } catch (error) {
             // Runtimes reject only contract misuse; a rejection without its own code becomes CODE_RUN_FAILED.
             // The cancellation itself passes through for the registry to classify as ABORTED.
@@ -814,7 +836,7 @@ export function createRunCodeTransport(
             const limitError = runController.signal.reason instanceof ToolCallLimitExceededError
               ? runController.signal.reason : undefined
             let failure: HarnessError
-            if (result.error.kind === 'abort' && exec.signal.aborted && limitError === undefined) {
+            if (isDshPtcCallerCancellation(exec.signal.aborted, result.error.kind === 'abort') && limitError === undefined) {
               const message = (runtime.retainsState ? `tool call aborted: ${result.error.message}` : 'tool call aborted')
                 + (result.outputTruncated ? '\nOutput was truncated.' : '')
               failure = new HarnessError(message, TOOL_ABORTED)

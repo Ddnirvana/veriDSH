@@ -1,0 +1,50 @@
+import { PresetTransactions } from "./presets.ts";
+import { DshRuntime, type Owner } from "./runtime.ts";
+export declare class FiberEffects<T extends Function> {
+    readonly runtime: DshRuntime;
+    private owner;
+    private presetStore?;
+    drainTimeoutMs: number;
+    generation(): Owner;
+    captureRegistrationPhase(): () => number;
+    presets(): PresetTransactions;
+    private readonly entries;
+    private readonly byValue;
+    private draining?;
+    private readonly heldResources;
+    private releaseFailed;
+    lastCleanupFailed: boolean;
+    get holdsExclusiveResources(): boolean;
+    resourceNames?: () => unknown;
+    rowId?: () => string;
+    private rowKey;
+    guardHandoff(id: string): void;
+    reserveResources(): void;
+    cleanupFailed(): void;
+    constructor(parent?: FiberEffects<T>);
+    start(providers: FiberEffects<T>[]): void;
+    active(): void;
+    disable(): void;
+    enable(): void;
+    withdraw(): void;
+    get length(): number;
+    push(value: T): () => boolean;
+    toolControl(): import("./tools.ts").ToolControl;
+    listener(removeHook: T): {
+        id: bigint;
+        callback: bigint;
+        unregister: () => boolean;
+    };
+    private startClaim;
+    claim(value: T): void;
+    private remove;
+    private detach;
+    adopt(value: T, enclosing: T): void;
+    delete(value: T): boolean;
+    [Symbol.iterator](): Generator<T, void, unknown>;
+    clear(): T[];
+    drain(run: (value: T) => Promise<void>, options?: {
+        timeoutMs?: number;
+    }): Promise<void>;
+    private drainEffects;
+}

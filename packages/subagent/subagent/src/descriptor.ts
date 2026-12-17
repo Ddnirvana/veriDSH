@@ -1,3 +1,4 @@
+import { dshChildAdmission, dshDescriptorAdmission } from '@deepseek-ai/cordis'
 /**
  * The durable subagent-child descriptor: the versioned, model-hidden
  * `subagent/descriptor` session event that identifies every session-backed
@@ -170,6 +171,15 @@ function parseToolFilter(value: unknown): ToolRestriction {
 
 /** Validate one persisted descriptor payload for the current runtime. */
 function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undefined {
+  const admission = dshDescriptorAdmission(value)
+  if (admission === 1) return undefined
+  // The native parser retains the typed reconstruction and exact diagnostic.
+  const decoded = decodeSubagentDescriptor(value)
+  if (admission !== 2 || decoded === undefined) throw new Error('invalid persisted subagent descriptor')
+  return decoded
+}
+
+function decodeSubagentDescriptor(value: unknown): SubagentDescriptorData | undefined {
   if (!isRecord(value)) {
     throw new Error('persisted subagent descriptor payload must be an object')
   }
@@ -192,8 +202,13 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
   if (typeof provider !== 'string') {
     throw new Error('persisted subagent descriptor provider must be a string')
   }
+  const hasLabel = mode === 'continuable' || Object.hasOwn(value, 'label')
+  const field = hasLabel ? value['label'] : undefined
+  const label = typeof field === 'string' ? field : undefined
+  if (dshChildAdmission(4, mode === 'one-shot', hasLabel, label !== undefined) !== 1) {
+    throw new Error('persisted subagent descriptor label must be a string')
+  }
   if (mode === 'one-shot') {
-    const label = optionalString(value, 'label')
     return {
       version: SUBAGENT_DESCRIPTOR_VERSION,
       mode,
@@ -201,8 +216,7 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
       ...label !== undefined ? { label } : {},
     }
   }
-  const label = value['label']
-  if (typeof label !== 'string') {
+  if (label === undefined) {
     throw new Error('persisted subagent descriptor label must be a string')
   }
   const agentProvider = optionalString(value, 'agentProvider')

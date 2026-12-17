@@ -6,6 +6,8 @@
  */
 
 import { assertNever, deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+import { firstRunMemberTime } from './assistant-time.ts'
+export { assistantStreamFirstTokenTime, isTokenDelta, runFirstTokenTime } from './assistant-time.ts'
 import { BlockAssembler } from './assembler.ts'
 import type { ContentBlock, StreamChunk, ToolCallId } from './types.ts'
 
@@ -241,24 +243,6 @@ function blockIsVisible(block: ContentBlock): boolean {
 }
 
 /**
- * Whether one chunk carries the model's first output token for latency measurement.
- * @param chunk - any stream chunk.
- * @returns true for a non-empty text, reasoning, or Tool-call arguments fragment and for
- *   every name-bearing Tool-call delta; false for block, usage, and finish chunks.
- */
-export function isTokenDelta(chunk: StreamChunk): boolean {
-  switch (chunk.type) {
-    case 'text-delta':
-    case 'reasoning-delta':
-      return chunk.text !== ''
-    case 'tool-call-delta':
-      return chunk.argumentsDelta !== '' || chunk.name !== undefined
-    default:
-      return false
-  }
-}
-
-/**
  * Whether one chunk by itself contributes reader-visible transcript content.
  * Text and reasoning count only with non-whitespace content, streamed as a delta or
  * completed as a block; a block of any other kind counts at its start and its end,
@@ -291,28 +275,6 @@ export function chunkHasVisibleText(chunk: StreamChunk): boolean {
   return chunk.type === 'block-end' && chunk.block.type === 'text' && hasNonWhitespace(chunk.block.text)
 }
 
-function firstRunMemberTime(run: AssistantStreamRun, predicate: (fragment: string) => boolean): number | undefined {
-  const fragments = run.type === 'tool-call-chunks' ? run.args : run.texts
-  let time = run.time0
-  for (let index = 0; index < fragments.length; index += 1) {
-    if (index > 0) time += run.dt[index - 1] as number
-    if (predicate(fragments[index] as string)) return time
-  }
-  return undefined
-}
-
-/**
- * Time of the first member of one packed run that {@link isTokenDelta} accepts: a
- * name-bearing Tool-call run starts at its first member, otherwise the first non-empty fragment.
- * Stops scanning at that member.
- * @param run - one packed delta run.
- * @returns the member's reconstructed time, or undefined when no member qualifies.
- */
-export function runFirstTokenTime(run: AssistantStreamRun): number | undefined {
-  if (run.type === 'tool-call-chunks' && run.name !== undefined) return run.time0
-  return firstRunMemberTime(run, fragment => fragment !== '')
-}
-
 /**
  * Time of the first member of one packed run that {@link isVisibleChunk} accepts: the first
  * non-whitespace text or reasoning fragment. A Tool-call run has none. Stops scanning at that member.
@@ -321,22 +283,6 @@ export function runFirstTokenTime(run: AssistantStreamRun): number | undefined {
  */
 export function runFirstVisibleTime(run: AssistantStreamRun): number | undefined {
   return run.type === 'tool-call-chunks' ? undefined : firstRunMemberTime(run, hasNonWhitespace)
-}
-
-/**
- * Time of the first token in one compact stream per {@link isTokenDelta}, read from the
- * records themselves and stopping at the first qualifying member.
- * @param stream - compact records from one durable Assistant settlement.
- * @returns the first token's time, or undefined when the stream carries no token.
- */
-export function assistantStreamFirstTokenTime(stream: readonly AssistantStreamRecord[]): number | undefined {
-  for (const record of stream) {
-    const time = record.type === 'chunk'
-      ? (isTokenDelta(record.chunk) ? record.time : undefined)
-      : runFirstTokenTime(record)
-    if (time !== undefined) return time
-  }
-  return undefined
 }
 
 /**

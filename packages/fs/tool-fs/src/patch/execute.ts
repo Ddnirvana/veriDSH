@@ -41,7 +41,7 @@ async function unchanged(fs: FileOperations, before: readonly BeforeTarget[]): P
  */
 export async function commitPatch(
   ctx: Context, fs: FileOperations, sandbox: FsSandboxController, exec: ToolExecution, policy: SandboxExecutionPolicy | undefined,
-  operations: readonly PlannedOperation[],
+  operations: readonly PlannedOperation[], denied?: ReadonlyMap<number, FsError>,
 ): Promise<PatchExecutionReport> {
   const outcomes: PatchOperationOutcome[] = operations.map(operation => ({ status: 'skipped', operation: operation.record }))
   let cancelled = false
@@ -54,6 +54,8 @@ export async function commitPatch(
     const record = operation.record
     let outcome: PatchOperationOutcome
     try {
+      const refusal = denied?.get(record.index)
+      if (refusal) throw refusal
       before = await Promise.all(mutationTargets(operation).map(async target => ({ target, info: await fs.stat(target, exec.signal) })))
       switch (operation.kind) {
         case 'add': {

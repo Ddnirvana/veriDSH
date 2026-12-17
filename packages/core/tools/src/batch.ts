@@ -1,3 +1,4 @@
+import { canJoinDshPool, canStartDshTool, DshBatchDrain, requireDshParallelCap } from '@deepseek-ai/cordis'
 /**
  * Schedules one assistant step's tool calls. Exclusive calls form barriers;
  * parallel calls use a bounded rolling pool and are reclassified before start.
@@ -53,9 +54,7 @@ interface GroupOutcome {
  */
 export async function executeToolBatch(input: ToolBatchInput, pipeline: ToolExecutionPipeline): Promise<ToolBatchResult> {
   const { calls: toolCalls, signal, agent, toolStep, maxParallelToolCalls } = input
-  if (maxParallelToolCalls !== undefined && (!Number.isInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)) {
-    throw new RangeError('maxParallelToolCalls must be a positive integer')
-  }
+  if (maxParallelToolCalls !== undefined) requireDshParallelCap(maxParallelToolCalls)
   const settlement = new BatchSettlement(input)
   try {
     // Inputs are distinct because tools/execute wrappers may replace `exec.signal`.
@@ -150,6 +149,7 @@ async function runGroup(
   }
 
   const inFlight = new Map<number, Promise<number>>()
+  const bodies = new DshBatchDrain()
 
   const startCall = async (index: number): Promise<void> => {
     // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded index
@@ -160,12 +160,18 @@ async function runGroup(
     throwSchedulerFailure()
     switch (prepared.kind) {
       case 'dispatch': {
-        const promise = pipeline.dispatch(prepared.exec).then(
+        const release = bodies.hold()
+        let dispatched: ReturnType<ToolExecutionPipeline['dispatch']>
+        try { dispatched = pipeline.dispatch(prepared.exec) }
+        catch (error) { release(); throw error }
+        const promise = dispatched.then(
           (outcome) => {
+            release()
             slots[index] = { ...outcome, exec: prepared.exec }
             return index
           },
           (error: unknown) => {
+            release()
             schedulerFailure ??= { error }
             return index
           },
@@ -184,12 +190,14 @@ async function runGroup(
   }
 
   const fillPool = async (): Promise<void> => {
-    while (!aborted && nextToStart < group.length && inFlight.size < maxParallelToolCalls) {
+    while (canStartDshTool(aborted, nextToStart, group.length, inFlight.size, maxParallelToolCalls)) {
       // Re-read later modes after ordered commits so registry changes can create a barrier.
       // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded by the loop condition
       const nextCall = group[nextToStart]!
-      if (nextToStart > 0 && mode === 'parallel'
-        && pipeline.executionMode(nextCall.exec).kind !== 'parallel') break
+      const parallel = mode === 'parallel'
+      const first = nextToStart === 0
+      const eligible = !first && parallel && pipeline.executionMode(nextCall.exec).kind === 'parallel'
+      if (!canJoinDshPool(parallel, first, eligible)) break
       await startCall(nextToStart)
       nextToStart++
       throwSchedulerFailure()
@@ -219,9 +227,11 @@ async function runGroup(
   } catch (error: unknown) {
     schedulerFailure ??= { error }
     await Promise.allSettled(inFlight.values())
+    bodies.finish()
     throw schedulerFailure.error
   }
 
+  bodies.finish()
   if (aborted) {
     // Started calls and accepted context settle first; every remaining model
     // call then receives an ordered synthetic result before the turn aborts.

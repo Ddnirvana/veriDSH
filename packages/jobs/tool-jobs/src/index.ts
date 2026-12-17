@@ -283,8 +283,21 @@ export function apply(ctx: Context, config: Config): void {
     }
   })
 
+  // A verified listener may suspend between admission and jobs.wait(). Hold
+  // the notice until this execution either reads it or settles without a read.
+  const waiting = new WeakMap<ToolExecution, () => void>()
+  ctx.on('tools/result', (exec) => {
+    waiting.get(exec)?.()
+    waiting.delete(exec)
+  })
   const outputLimits = new WeakMap<ToolExecution, number>()
   ctx.on('tools/pre-execute', (exec, next) => {
+    if (exec.name === 'job_output') {
+      const args = exec.arguments as { wait?: unknown; job_id?: unknown } | undefined
+      if (args?.wait === true && typeof args.job_id === 'string') {
+        waiting.set(exec, beginReleasedRead(brandString<JobId>(args.job_id)))
+      }
+    }
     const maxBytes = visibleOutputLimit(ctx, exec)
     if (maxBytes !== undefined) outputLimits.set(exec, maxBytes)
     return next()
@@ -526,7 +539,7 @@ export function apply(ctx: Context, config: Config): void {
         }
         const body = readBody(jobs.read(id, exec.agent?.id))
         // This result carries any settlement the released wait suppressed.
-        if (releasedBy !== undefined) suppressedSettlements.delete(id)
+        if (releasedBy !== undefined || args.wait === true) suppressedSettlements.delete(id)
         const notice = pending.get(id)
         if (notice !== undefined) {
           pending.delete(id)

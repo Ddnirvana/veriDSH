@@ -41,6 +41,15 @@ if (values['check-toolchain']) {
   const installed = process.platform === 'win32'
     ? run('dotnet', ['--version'], true)
     : run('/usr/bin/xcode-select', ['--print-path'], true) && run('/usr/bin/xcrun', ['--find', 'swift'], true)
+  // The package requires swift-tools-version 6.0. An older compiler on PATH cannot build it.
+  if (installed && process.platform === 'darwin') {
+    const version = spawnSync('/usr/bin/xcrun', ['swift', '--version'], { encoding: 'utf8' })
+    const major = /Swift version (\d+)/i.exec(version.stdout ?? '')?.[1]
+    if (!major || Number(major) < 6) {
+      console.error('cua-animations requires Swift 6 or newer')
+      process.exit(2)
+    }
+  }
   if (!installed) console.error('cua-animations: ' + (process.platform === 'win32' ? 'the .NET SDK' : 'the Swift toolchain') + ' is not installed')
   process.exit(installed ? 0 : 2)
 }

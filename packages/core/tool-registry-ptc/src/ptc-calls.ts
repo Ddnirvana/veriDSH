@@ -1,5 +1,5 @@
 /** Cancellation and settlement of complete PTC calls, including nested tools. */
-import type { Context } from '@deepseek-ai/cordis'
+import { DshPtcAdmissions, type Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -11,6 +11,7 @@ import { CodeRunFailedError } from './errors.ts'
 export class WorkspaceRootChanged extends CodeRunFailedError {}
 
 interface Call {
+  admission: ReturnType<DshPtcAdmissions['hold']>
   policy: SandboxExecutionPolicy | undefined
   controller: AbortController
   workspace: AbortController
@@ -25,6 +26,7 @@ interface Reset {
 
 /** Serializes recovery with complete calls, including their nested-tool cleanup. */
 export class PtcCalls {
+  private readonly verifiedCalls = new DshPtcAdmissions()
   private readonly calls = new Map<SessionId, Set<Call>>()
   private readonly resets = new Map<SessionId, Reset>()
   private disposed = false
@@ -33,7 +35,7 @@ export class PtcCalls {
    * Observe policy changes for the owning registry.
    * @param ctx - Registry lifecycle and Session events.
    */
-  constructor(ctx: Context) {
+  constructor(ctx: Context, private readonly lifetime?: AbortSignal) {
     ctx.on('session/event', (session, event) => {
       if (event.type !== 'sandbox/mode' && event.type !== 'workspace-root/change') return
       for (const call of this.calls.get(session.id) ?? []) {
@@ -49,10 +51,15 @@ export class PtcCalls {
     }, { global: true })
     ctx.effect(() => async () => {
       this.disposed = true
+      const seal = this.verifiedCalls.drain()
       const calls = [...this.calls.values()].flatMap(calls => [...calls])
-      for (const call of calls) call.controller.abort(new Error('PTC tool registry disposed'))
+      for (const call of calls) {
+        call.admission.cancel()
+        call.controller.abort(new Error('PTC tool registry disposed'))
+      }
       // Reset callers report release failures; disposal still waits for every call.
       await Promise.allSettled([...calls.map(call => call.done), ...[...this.resets.values()].map(reset => reset.done)])
+      seal()
     }, 'PTC calls')
   }
 
@@ -76,22 +83,28 @@ export class PtcCalls {
         }
         continue
       }
-      const pending = [...this.calls.get(sessionId) ?? []].filter(call => call.signal.aborted)
+      const pending = [...this.calls.get(sessionId) ?? []].filter(call => call.signal.aborted || !call.admission.canStart())
       if (pending.length === 0) break
       await Promise.all(pending.map(call => call.done))
     }
     signal.throwIfAborted()
+    this.lifetime?.throwIfAborted()
     if (this.disposed) throw new CodeRunFailedError('PTC tool registry disposed', 'CODE_RUN_UNAVAILABLE')
     const controller = new AbortController()
     const workspace = new AbortController()
     const done = Promise.withResolvers<undefined>()
-    const toolSignal = AbortSignal.any([signal, controller.signal])
+    const toolSignal = AbortSignal.any([signal, controller.signal, ...this.lifetime ? [this.lifetime] : []])
     const currentSignal = AbortSignal.any([toolSignal, workspace.signal])
-    const call = { policy: policy(), controller, workspace, signal: currentSignal, done: done.promise }
+    const call = {
+      policy: policy(), controller, workspace, signal: currentSignal, done: done.promise, admission: this.verifiedCalls.hold(),
+    }
+    currentSignal.addEventListener('abort', call.admission.cancel, { once: true })
     let calls = this.calls.get(sessionId)
     if (calls === undefined) this.calls.set(sessionId, calls = new Set())
     calls.add(call)
     try { return await run(currentSignal, call.policy, toolSignal) } finally {
+      currentSignal.removeEventListener('abort', call.admission.cancel)
+      call.admission.release()
       calls.delete(call)
       if (calls.size === 0) this.calls.delete(sessionId)
       done.resolve(undefined)

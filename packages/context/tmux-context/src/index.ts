@@ -267,6 +267,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         ...decision.messages,
       ],
     }
-  }, { prepend: true })
+  }, { prepend: true, waitForActivation: true })
   await projectionReady
 }

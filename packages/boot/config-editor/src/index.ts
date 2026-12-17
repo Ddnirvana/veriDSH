@@ -1,3 +1,4 @@
+import { requireDshProfileMutation, selectDshProfileOverride } from '@deepseek-ai/cordis'
 /** Profile and home patch configuration edits, serialized with Loader hot reload. */
 import { readFileSync, realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -131,13 +132,15 @@ export class ConfigEditor extends Service {
   /** Validate, persist, and reconcile a plugin's next config; ordinary fields keep normal lifecycle rules.
    * @param entry Current Loader entry, also used to detect replacement during the write.
    * @param change Derive a raw config from the current entry and its inherited layer.
+   * @param signal Optional cancellation while waiting for the operation.
    * @returns Fulfillment after Loader reconciliation completes.
    */
   async edit(
     entry: Entry,
     change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<void> {
-    await this.replaceConfig(entry, change, true)
+    await this.replaceConfig(entry, change, true, signal)
   }
 
   /** Persist and reconcile a row's next config whether or not its plugin runs. An active plugin validates the config
@@ -192,7 +195,7 @@ export class ConfigEditor extends Service {
    */
   async remove(entry: Entry): Promise<void> {
     await this.exclusive(async () => {
-      const beforePatches = await this.synchronize(entry)
+      const { patches: beforePatches } = await this.synchronize(entry)
       const id = entry.options.id
       await this.commit(beforePatches, new Map(), (document, items) => {
         let inserted = false
@@ -212,10 +215,15 @@ export class ConfigEditor extends Service {
     })
   }
 
-  private async replaceConfig(entry: Entry, change: Parameters<ConfigEditor['edit']>[1], requireActive: boolean): Promise<void> {
+  private async replaceConfig(entry: Entry, change: Parameters<ConfigEditor['edit']>[1], requireActive: boolean, signal?: AbortSignal): Promise<void> {
     await this.exclusive(async () => {
+      if (requireActive && this.entries().some(row => row !== entry && row.id === entry.id && row.disabled)) {
+        throw new Error('Configuration plugin is no longer active')
+      }
       if (requireActive && entry.fiber === undefined) throw new Error('Configuration entry is no longer available')
-      const beforePatches = await this.synchronize(entry)
+      const synced = await this.synchronize(entry, true)
+      const beforePatches = synced.patches
+      entry = synced.current
       const id = entry.options.id
       const current = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
       const loaded = this.load()
@@ -239,7 +247,8 @@ export class ConfigEditor extends Service {
           const patch = rows[index]
           return isMap(item) && matchesOverride(patch, entry)
         }
-        const index = items.items.findLastIndex(matches)
+        const flags = Uint8Array.from(items.items, (item, ordinal) => matches(item, ordinal) ? 15 : 0)
+        const index = selectDshProfileOverride(flags)
         if (isDeepStrictEqual(next, base)) {
           for (let index = items.items.length - 1; index >= 0; index--) {
             const row = items.items[index]
@@ -250,28 +259,38 @@ export class ConfigEditor extends Service {
         } else if (index < 0) document.add(document.createNode({ id, name: entry.options.name, config: next }))
         else document.setIn([index, 'config'], document.createNode(next))
       }, home)
-    })
+    }, signal)
   }
 
   /** Run one profile write under the profile lock and the lock of the home patch, which every profile shares, alone
    * with respect to hot reloads. */
-  private async exclusive(run: () => Promise<void>): Promise<void> {
+  private async exclusive(run: () => Promise<void>, signal?: AbortSignal): Promise<void> {
     const locked = async (): Promise<void> => {
       await withFileLock(join(this.ownerContext.profileContext.dir, 'package.json'), () => withFileLock(this.homePatchPath, run))
     }
     const hmr = this.ownerContext.get('hmr')
-    await (hmr === undefined ? locked() : hmr.runExclusive(locked))
+    if (!hmr) requireDshProfileMutation(false, signal)
+    await (hmr === undefined ? locked() : hmr.runExclusive(locked, signal))
   }
 
   /** Reconcile the Loader with the patch files as they are; `entry` must exist before and after.
    * @returns The composed patches a rejected write restores.
    */
-  private async synchronize(entry: Entry): Promise<PatchOptions[]> {
+  private async synchronize(entry: Entry, editing = false): Promise<{ patches: PatchOptions[]; current: Entry }> {
     if (!this.entries().includes(entry)) throw new Error('Configuration entry is no longer available')
     const patches = readProfilePatches('dsh', this.ownerContext.profileContext)
     await this.reconcile(patches)
-    if (!this.entries().includes(entry)) throw new Error('Configuration entry changed during reload')
-    return patches
+    if (!this.entries().includes(entry)) {
+      const replacement = this.entries().find(row => row.id === entry.id)
+      // A shadow swap replaces the Entry object. Edits validate the live row again
+      // under both locks. Removal must still refer to the original declaration.
+      if (editing && replacement && replacement.options.name === entry.options.name) {
+        return { patches, current: replacement }
+      }
+      if (replacement?.disabled) throw new Error('Configuration plugin is no longer active')
+      throw new Error('Configuration entry changed during reload')
+    }
+    return { patches, current: entry }
   }
 
   /** Apply a complete patch list to the running Loader tree; a row in `requiredIds` that is switched on must be active afterwards. */
@@ -352,7 +371,7 @@ export class ConfigEditor extends Service {
       }
       await writeFileAtomic(path, before, { mode: 0o600 })
       // A row that already failed before the write fails again under the prior patches; the caller needs the rejection of its own write.
-      await this.reconcile(beforePatches).catch((restoreError: unknown) => {
+      await this.reconcile(beforePatches, [...expected.keys()]).catch((restoreError: unknown) => {
         this.ownerContext.logger.warn('Prior profile patches did not reconcile after a rejected write', restoreError)
       })
       throw error

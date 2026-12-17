@@ -30,6 +30,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 interface Generation {
+  revision?: bigint
   scope: Scope
   key: ScopeKey
   mount: PresetMount
@@ -285,6 +286,19 @@ export class AgentPresetRegistry extends TypertRemoteService {
         const reason = broken as string
         throw new RemoteError('agent-preset/invalid', reason, { agentPreset: wanted, reason })
       }
+      if (generation.revision===undefined) {
+        const store=this.owner[Context.root].fiber._disposables.presets()
+        const candidate=store.begin()
+        const rows=[...generation.mount.tree.entries()].filter(entry=>!entry.disabled)
+        try {
+          const owners=rows.map((row)=>{
+            if (!row.fiber) throw new Error('Missing preset fiber '+row.options.id)
+            return row.fiber._disposables.generation()
+          })
+          store.stage(candidate,rows.map(row=>({ layer:1,key:row.options.id,value:row.options })),owners)
+        } catch (error) {store.cancel(candidate);throw error}
+        generation.revision=store.publish(candidate,wanted)
+      }
       generation.users++
       return generation
     }
@@ -296,6 +310,8 @@ export class AgentPresetRegistry extends TypertRemoteService {
     const binding = this.bindings.get(key)
     if (binding?.generation === generation) return
     if (binding !== undefined) {
+      if (generation.revision===undefined) throw new Error('Unpublished preset revision')
+      this.owner[Context.root].fiber._disposables.presets().bind(key,generation.revision)
       binding.parent.rebind(generation.key)
       const old = binding.generation
       generation.users++
@@ -306,6 +322,8 @@ export class AgentPresetRegistry extends TypertRemoteService {
   }
 
   private join(ctx: Context, key: ScopeKey, generation: Generation): void {
+    if (generation.revision===undefined) throw new Error('Unpublished preset revision')
+    this.owner[Context.root].fiber._disposables.presets().bind(key,generation.revision)
     const binding = { parent: bindScopeParent(key, generation.key), generation }
     generation.users++
     this.bindings.set(key, binding)
@@ -357,7 +375,21 @@ export class AgentPresetRegistry extends TypertRemoteService {
    * @param ctx Agent context.
    * @returns Its preset id, if bound.
    */
-  composedPreset(ctx: Context): string | undefined { return this.generationFor(ctx)?.mount.presetId }
+  composedPreset(ctx: Context): string | undefined {
+    const generation=this.generationFor(ctx)
+    if (!generation) return undefined
+    const key=scopeOf(ctx)
+    const bound=key && this.owner[Context.root].fiber._disposables.presets().binding(key)
+    return bound?.preset ?? generation.mount.presetId
+  }
+
+  /** The exact composition revision used to authorize inherited child setup.
+   * @param ctx Context selecting a preset binding.
+   * @returns Its revision, or undefined before the first publication.
+   */
+  compositionRevision(ctx: Context): bigint | undefined {
+    return this.generationFor(ctx)?.revision
+  }
 
   /** Read the preset a Session's live Agent is composed under, which its log may not record yet.
    * @param agent Target Agent.

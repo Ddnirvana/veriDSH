@@ -1,3 +1,6 @@
+import { plansEvent, planFor } from "./verified/events.ts"
+import { joinDshObservers } from "./verified/surface.ts"
+import {profileVisible} from "./verified/profile-scope.ts"
 import { defineProperty, type Awaitable, type Promisify } from '@deepseek-ai/cosmokit'
 import { Context } from './context.ts'
 import { Fiber, FiberState, resolveConfig } from './fiber.ts'
@@ -120,6 +123,8 @@ declare module './context.ts' {
 
 /** Options accepted by `ctx.on()` and `ctx.once()`. */
 export interface EventOptions {
+  /** Park pre-step admission until this projection listener finishes activation. */
+  waitForActivation?: boolean
   /** Add the listener before existing listeners for the same event. */
   prepend?: boolean
   /** Receive the event regardless of context filter checks. */
@@ -128,6 +133,8 @@ export interface EventOptions {
 
 /** Registered listener record stored by the event service. */
 export interface Hook extends EventOptions {
+  verifiedId?: bigint
+  verifiedCallback?: bigint
   ctx: Context
   callback: (...args: any[]) => any
   /** Set once the listener is unregistered; an active dispatch snapshot skips it. */
@@ -189,7 +196,7 @@ export class EventsService {
     }
     const filter = thisArg?.[Context.filter]
     const hooks = (this._hooks[name] || [])
-      .filter(hook => hook.global || !filter || filter.call(thisArg, hook.ctx))
+      .filter(hook => profileVisible(this.ctx, hook.ctx) && (hook.global || !filter || filter.call(thisArg, hook.ctx)))
     return [thisArg, hooks, name] as const
   }
 
@@ -223,11 +230,15 @@ export class EventsService {
    */
   async parallel(...args: any[]) {
     const [thisArg, hooks, name] = this._resolve('parallel', args)
-    const results = await Promise.allSettled(hooks.map(async (hook) => {
-      if (!hook.removed) return Reflect.apply(hook.callback, thisArg, args)
-    }))
-    const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-    aggregate(name, errors.map(error => error.reason))
+    try {
+      if (typeof name === 'string' && plansEvent(name)) {
+        return await planFor(this.ctx.fiber._disposables, 1, name, hooks).parallel(thisArg, args)
+      }
+      await joinDshObservers(hooks, hook => hook.removed ? undefined : Reflect.apply(hook.callback, thisArg, args))
+    } catch (error) {
+      if (!(error instanceof AggregateError)) throw error
+      aggregate(name, error.errors)
+    }
   }
 
   /**
@@ -263,7 +274,10 @@ export class EventsService {
    * @returns the first bail value (see {@link isBailed}), if any.
    */
   async serial(...args: any[]) {
-    const [thisArg, hooks] = this._resolve('serial', args)
+    const [thisArg, hooks, name] = this._resolve('serial', args)
+    if (typeof name === 'string' && plansEvent(name)) {
+      return planFor(this.ctx.fiber._disposables, 0, name, hooks).serial(thisArg, args, isBailed)
+    }
     for (const hook of hooks) {
       if (hook.removed) continue
       const result = await Reflect.apply(hook.callback, thisArg, args)
@@ -297,7 +311,29 @@ export class EventsService {
    * @returns the outermost listener's return value.
    */
   waterfall(...args: any[]) {
-    const [thisArg, hooks] = this._resolve('waterfall', args)
+    const [thisArg, hooks, name] = this._resolve('waterfall', args)
+    if (typeof name === 'string' && plansEvent(name)) {
+      const inner = args.pop()
+      const effects = this.ctx.fiber._disposables
+      // Some context providers register before their projection is ready.
+      // Let earlier listeners run, then wait at that exact snapshot position.
+      // Never invoke a loading listener or substitute a newer registration.
+      const pending = name === 'agent/pre-step'
+        ? hooks.findIndex(hook => hook.waitForActivation && hook.ctx.fiber.state === FiberState.LOADING)
+        : -1
+      if (pending < 0) return planFor(effects, 2, name, hooks).waterfall(thisArg, args, inner)
+      const suffix = hooks.slice(pending)
+      const barriers = suffix.filter(hook => hook.waitForActivation && hook.ctx.fiber.state === FiberState.LOADING)
+      return planFor(effects, 2, name, hooks.slice(0, pending)).waterfall(thisArg, args, async () => {
+        await Promise.all(barriers.map(hook => hook.ctx.fiber.await()))
+        const live = new Set(this._hooks[name])
+        if (barriers.some(hook => hook.ctx.fiber.state !== FiberState.ACTIVE || !live.has(hook))) {
+          throw new Error('Projection provider withdrew during pre-step admission')
+        }
+        const retained = suffix.filter(hook => live.has(hook) && profileVisible(this.ctx, hook.ctx))
+        return planFor(effects, 2, name, retained).waterfall(thisArg, args, inner)
+      })
+    }
     const inner = args.pop()
     let index = 0
     const dispatch = () => {
@@ -319,9 +355,17 @@ export class EventsService {
     const method = options.prepend ? 'unshift' : 'push'
     return this.ctx.fiber.effect(() => {
       const hooks = this._hooks[name] ??= []
-      const hook = { ctx: this.ctx, callback, ...options }
+      const hook: Hook = { ctx: this.ctx, callback, ...options }
+      const remove = () => this.unregister(name, hook) ?? false
+      if (plansEvent(name)) {
+        const lease = this.ctx.fiber._disposables.listener(remove)
+        hook.verifiedId = lease.id
+        hook.verifiedCallback = lease.callback
+        hooks[method](hook)
+        return () => { lease.unregister(); return remove() }
+      }
       hooks[method](hook)
-      return () => this.unregister(name, hook)
+      return remove
     }, label)
   }
 

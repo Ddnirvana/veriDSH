@@ -1,3 +1,4 @@
+import { dshMergeChildRoute } from '@deepseek-ai/cordis'
 /**
  * Out-of-process SDK subagent backend. Each child is a complete DeepSeek
  * Harness runtime in its own process — own named profile and patch composition,
@@ -107,11 +108,13 @@ function resolveSdkRoute(config: ResolvedConfig, requested: AgentOptions | undef
   SdkRunSpec,
   'provider' | 'model' | 'reasoningEffort' | 'maxTokens'
 > {
-  const maxTokens = requested?.maxTokens ?? config.maxTokens
+  const { provider, model, maxTokens, reasoningEffort } = dshMergeChildRoute({
+    provider: config.provider, model: config.model, maxTokens: config.maxTokens,
+    reasoningEffort: undefined as AgentOptions['reasoningEffort'],
+  }, requested, false, 2)
   return {
-    provider: requested?.provider ?? config.provider,
-    model: requested?.model ?? config.model,
-    ...requested?.reasoningEffort === undefined ? {} : { reasoningEffort: requested.reasoningEffort },
+    provider, model,
+    ...reasoningEffort === undefined ? {} : { reasoningEffort },
     ...maxTokens === undefined ? {} : { maxTokens },
   }
 }

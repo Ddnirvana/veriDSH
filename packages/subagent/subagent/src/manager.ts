@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type {} from '@deepseek-ai/dsh-working-directory'
-import { FiberState, type Context } from '@deepseek-ai/cordis'
+import { FiberState, Context, DshMaterializations, materializeChild, requireLiveChild, finishChild, dshChildSettlement, dshChildJoin, finishDshChildJoin, selectDshChildDelivery } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentOptions, CreateAgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
@@ -157,6 +157,7 @@ export class SubagentManager {
   private readonly closingRoots = new Set<Agent>()
   /** Sibling names held by creations that have not committed their catalog entry. */
   private readonly names = new SiblingNameReservations()
+  private readonly materializationBarriers = new DshMaterializations()
   private draining = false
 
   /**
@@ -259,8 +260,10 @@ export class SubagentManager {
    */
   async drain(): Promise<void> {
     this.draining = true
+    const seal = this.materializationBarriers.close()
     for (const pending of this.materializations) pending.controller.abort()
     await Promise.all([...this.materializations].map(materialization => materialization.settled))
+    seal()
     await this.disposeRoots([...this.resident.values()], 'activation(s)')
   }
 
@@ -279,27 +282,28 @@ export class SubagentManager {
       await Promise.all(children.flatMap(item => item.kind === 'local' ? [item.handle.agent.whenIdle()] : []))
       const waits: Promise<unknown>[] = pending.map(item => item.settled)
       for (const item of children) {
-        if (item.kind === 'external' || item.closing !== undefined) {
-          waits.push(item.result.promise.catch(() => undefined))
-          continue
-        }
-        if (item.handle.agent.status !== 'idle') {
-          waits.push(item.handle.agent.whenIdle())
-          continue
-        }
-        const inbox = item.handle.agent.inbox
-        if (item.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) continue
-        waits.push(Promise.race([item.result.promise.catch(() => undefined), item.poke.promise]))
+        // Membership is tree-wide on this host. A parked member does not
+        // own the lifetime of its creation descendants.
+        const local = item.kind === 'local' ? item : undefined
+        const inbox = local?.handle.agent.inbox
+        const wait = dshChildJoin(!local || item.closing !== undefined,
+          !!local && local.handle.agent.status !== 'idle', local?.failureAt !== undefined,
+          0, false, !!inbox && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0))
+        const result = item.result.promise.catch(() => undefined)
+        if (wait === 1) waits.push(result)
+        if (wait === 2 && local) waits.push(local.handle.agent.whenIdle())
+        if ((wait === 3 || wait === 4) && local) waits.push(wait === 3 ? local.poke.promise : Promise.race([result, local.poke.promise]))
       }
-      if (waits.length > 0) {
+      const changed = [...this.materializations].some(item => item.root === root && !pending.includes(item))
+        || [...this.resident.values()].some(item => item.root === root && !children.includes(item))
+      const boundary = finishDshChildJoin(waits.length, observed, changed)
+      if (boundary === 2) {
         observed = true
         await Promise.all(waits)
         continue
       }
-      // A descendant can be published while whenIdle follows another child.
-      if ([...this.materializations].some(item => item.root === root && !pending.includes(item))
-        || [...this.resident.values()].some(item => item.root === root && !children.includes(item))) continue
-      return observed
+      if (boundary === 1) continue
+      return boundary === 3
     }
   }
 
@@ -309,12 +313,14 @@ export class SubagentManager {
    */
   async drainDescendants(parents: readonly Agent[]): Promise<void> {
     const roots = new Set(parents.filter(root => this.ctx.agents.get(root.id) === root && this.rootOf(root) === root))
+    const seals = [...roots].map(root => this.materializationBarriers.closeScope(root))
     for (const root of roots) this.closingRoots.add(root)
     const pending = [...this.materializations].filter(item => roots.has(item.root))
     for (const item of pending) item.controller.abort()
     const targets = [...this.resident.values()].filter(item => roots.has(item.root))
     const disposal = this.disposeRoots(targets, 'scoped activation(s)')
     const [disposed] = await Promise.allSettled([disposal, ...pending.map(item => item.settled)])
+    for (const seal of seals) seal()
     if (disposed.status === 'rejected') throw disposed.reason
   }
 
@@ -892,7 +898,21 @@ export class SubagentManager {
     const releaseSlot = inputs.kind === 'local' && inputs.maintenance === true
       ? () => {}
       : this.rootPool(inputs.root).reserve(this.maxActiveSubagents())
-    return this.materializeTracked(inputs, releaseSlot).catch((error: unknown) => {
+    // Reserve the creation identity before awaiting a provider. External
+    // providers bind their actual ID before the lifecycle event is visible.
+    const id = inputs.kind === 'local' ? inputs.childId : randomUUID()
+    // The root owns the full tree. A creator may leave while another member runs.
+    return materializeChild(this.ctx[Context.root].fiber._disposables, inputs.root, inputs.signal, id,
+      check => this.materializeTracked(inputs, releaseSlot, check)).then(async (activation) => {
+      try {
+        requireLiveChild(activation)
+        if (!activation.maintenance) this.host.emitLifecycle('subagent/start', this.runInfo(activation), inputs.root)
+        return activation
+      } catch (error) {
+        try { await this.rollbackUnpublished(activation, error) } finally { finishChild(activation, undefined) }
+        throw error
+      }
+    }, (error: unknown) => {
       releaseSlot()
       throw error
     })
@@ -905,12 +925,14 @@ export class SubagentManager {
     const settled = Promise.withResolvers<void>()
     const controller = new AbortController()
     const materialization: Materialization = { root, settled: settled.promise, controller }
+    const settle = this.materializationBarriers.hold([root])
     this.materializations.add(materialization)
     return start(AbortSignal.any([signal, controller.signal])).catch((error: unknown) => {
       if (error instanceof Error && error.name === 'AbortError') this.assertAdmitting(root)
       throw error
     }).finally(() => {
       this.materializations.delete(materialization)
+      settle()
       settled.resolve()
     })
   }
@@ -926,11 +948,7 @@ export class SubagentManager {
 
   /** Close admission synchronously and share one release, including startup rollback. */
   private close(activation: Activation, release: () => Promise<void>): Promise<void> {
-    if (activation.closing !== undefined) return activation.closing
-    const completion = Promise.withResolvers<void>()
-    activation.closing = completion.promise
-    void release().then(completion.resolve, completion.reject)
-    return completion.promise
+    return this.materializationBarriers.dispose(activation, release)
   }
 
   /** Dispose independent roots and report every branch failure after all settle. */
@@ -989,6 +1007,7 @@ export class SubagentManager {
   private async materializeTracked(
     inputs: MaterializeInputs,
     releaseSlot: () => void,
+    checkGrant: (id: string) => void,
   ): Promise<Activation> {
     const { provider, root } = inputs
     inputs.signal.throwIfAborted()
@@ -1114,9 +1133,7 @@ export class SubagentManager {
           if (event.type === 'tool/call') activation.omitClosingText = false
         })
       }
-      // Listeners may read the resident Agent or drain it immediately. Publish
-      // after residency and inbox listeners, as the last rollback-protected step.
-      if (!activation.maintenance) this.host.emitLifecycle('subagent/start', this.runInfo(activation), root)
+      checkGrant(childId)
     } catch (error: unknown) {
       /* v8 ignore next -- rollback failure must not mask the admission failure
        * that prevented this operation from returning an accepted message id. */
@@ -1230,11 +1247,9 @@ export class SubagentManager {
     activation: LocalActivation,
     observation: PromiseWithResolvers<void>,
   ): SettlementState {
-    if (activation.closing !== undefined) return 'closed'
-    if (activation.poke !== observation) return 'retry'
     const inbox = activation.handle.agent.inbox
-    if (activation.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return 'wait'
-    return 'ready'
+    return dshChildSettlement(activation.closing !== undefined, activation.poke === observation,
+      activation.failureAt !== undefined, 0, inbox.nextTurn.length, inbox.nextStep.length)
   }
 
   /** Stop and release one instance without affecting its creation descendants. */
@@ -1303,8 +1318,10 @@ export class SubagentManager {
     }
     this.resident.delete(childId)
     activation.releaseSlot()
-    const terminal: SubagentResult = failure === undefined ? result : { output: [], stopReason: 'error' }
-    this.notifySettlement(activation, result)
+    const delivery = selectDshChildDelivery<SubagentResult>(finishChild(activation, result), result,
+      failure === undefined ? undefined : { output: [], stopReason: 'error' })
+    const terminal = delivery.observer
+    if (delivery.parent !== undefined) this.notifySettlement(activation, delivery.parent)
     // The sole end publication follows resource release and parent notification,
     // before result delivery.
     if (!activation.maintenance) {
@@ -1506,6 +1523,7 @@ export class SubagentManager {
           throw new SubagentError(`subagent "${activation.childId}" is closing`, 'ACTIVATION_CLOSING')
         }
       }
+      requireLiveChild(activation)
       const messageId = this.submitAdmitted(activation, content, options, parent)
       commit?.()
       this.accept(activation)
