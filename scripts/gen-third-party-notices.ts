@@ -845,6 +845,10 @@ The Cordis framework and its foundation libraries are source-vendored into this 
 | --- | --- | --- | --- |
 ${vendored.map(row => `| \`${row.npmName}\` | ${row.upstreamName === undefined ? '—' : `\`${row.upstreamName}\``} | [${row.sourceDirectory}](${row.sourceDirectory}/) | MIT |`).join('\n')}
 
+## Compiled veriDSH runtime
+
+The [vHarness runtime](vendor/vharness-dist/runtime.json) contains the WebAssembly kernel, compiled adapters and type declarations. See its [MIT license](vendor/vharness-dist/LICENSE) and [third-party notices](vendor/vharness-dist/THIRD_PARTY_NOTICES.md).
+
 ## Runtime npm dependencies
 
 External packages installed for runtime use or embedded in distributed Host or browser artifacts. Browser inputs are resolved through the shipping tsdown and Vite configurations, independently of npm dependency sections. Host embedding declarations identify the distributing package and its embedded dependencies. The tier covers every plugin a user can mount from \`cordis.yml\` — not only what the \`dsh\` CLI, Web UI, and Python SDK runtime load by default.
