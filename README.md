@@ -1,20 +1,24 @@
-<h1 align="center">veriDSH</h1>
+# veriDSH
+
+English | [中文](README.zh.md)
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/hero-evolution-dark.png">
-    <img src="docs/assets/brand/hero-evolution-light.png" width="100%" alt="DSH + vHarness = veriDSH. A blue whale takes on winged armour and a glowing sword.">
+    <img src="docs/assets/brand/hero-evolution-light.png" width="100%" alt="DeepSeek Harness and vHarness combine to form veriDSH.">
   </picture>
 </p>
 
-<p align="center"><strong>DeepSeek Harness with a formally verified control kernel.</strong></p>
+<p align="center"><strong>DeepSeek Harness with a formally verified microkernel.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/deepseek-ai/deepseek-harness/tree/3c8592f5417a5cb74e52832ac656260f3a3b58ee"><img alt="Upstream dsh-v0.3.0-rc.2" src="https://img.shields.io/badge/upstream-dsh--v0.3.0--rc.2-1462E8"></a>
-  <a href="docs/sedsh/ARCHITECTURE.md"><img alt="Verified kernel · Verus 0-Axiom Wasm" src="https://img.shields.io/badge/Verus-0--Axiom%20Wasm-007D86"></a>
-  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-244575"></a>
-  <a href="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml"><img alt="veriDSH build" src="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml/badge.svg?branch=veriDSH"></a>
+  <a href="https://github.com/vharness/veriDSH/releases"><img alt="veriDSH Releases" src="https://img.shields.io/badge/download-releases-1462E8"></a>
+  <a href="https://arxiv.org/abs/2612.20556"><img alt="arXiv 2612.20556" src="https://img.shields.io/badge/arXiv-2612.20556-B31B1B"></a>
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-244575"></a>
+  <a href="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml/badge.svg?branch=veriDSH"></a>
 </p>
+
+**veriDSH** is an independent fork of DeepSeek Harness, a plugin-based framework for AI agents that read code, edit files and run commands.
 
 ## Why veriDSH?
 
@@ -28,114 +32,71 @@ You keep the DeepSeek Harness terminal, Web UI, providers and plugins. Inside th
 - **Run only what you approved.** A single-use permission binds the live turn to the approved arguments. Managed file tools check workspace paths and compare the original file before publishing an edit.
 - **Reload without crossing generations.** The kernel rejects dependency cycles and tracks cleanup. A timed-out disposer leaves its resource quarantined.
 
-## Run veriDSH
+<a id="run"></a>
 
-This fork tracks [DeepSeek Harness RC.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2). Use the `veriDSH` branch for the verified edition. The `master` branch carries stock upstream code.
+## Quick start
 
-**Build from source.** Use Node.js 24.22.3, pnpm 11.28.5 and the [native build prerequisites](docs/development.md). The checkout includes a prebuilt WebAssembly kernel, compiled JavaScript adapters and type declarations. No additional checkout, Rust or Verus installation is required.
+Install Node.js, then download and extract the archive for your platform from [Releases](https://github.com/vharness/veriDSH/releases). In the extracted `veriDSH` directory, check the kernel and start the Web UI.
+
+```sh
+./bin/vdsh --vh-status
+./bin/vdsh web
+```
+
+The first command prints `veriDSH verified SHA-256` and the kernel build details. It works without an API key. You can keep the original `dsh` installed alongside `vdsh`.
+
+### Run your first task
+
+1. If the browser does not open automatically, open the login link printed in your terminal. Keep the link private.
+2. In **Settings → Models**, enter your [DeepSeek API key](https://platform.deepseek.com/) or [configure another provider](docs/user/guide/providers.md).
+3. Click **Choose workspace** and select a project you trust. Review the [safety guide](SAFETY.md) before granting tool permissions.
+4. Start a session and ask “Which file starts this application? Explain how it works without changing any files.”
+
+For a single terminal task, set `DEEPSEEK_API_KEY` in your environment and run `/path/to/veriDSH/bin/vdsh headless "Summarize this project"` from your project directory.
+
+<a id="run-from-source"></a>
+
+## Build from source
+
+Install Node.js, pnpm and the [native build tools](docs/development.md).
 
 ```sh
 git clone --branch veriDSH https://github.com/vharness/veriDSH.git
 cd veriDSH
-pnpm install --frozen-lockfile && pnpm build
+pnpm install --frozen-lockfile
+pnpm build
+pnpm vdsh --vh-status
 pnpm vdsh web
 ```
 
-The build creates `apps/cli/lib/vdsh.js`. Use `pnpm vdsh` in this checkout or `bin/vdsh` in the portable archive. You can keep stock `dsh` installed alongside it.
+If the build finishes immediately or `verified-profile-tree.ts` is missing, check `pnpm exec node -v` against the [development guide](docs/development.md). For lower memory usage, run `pnpm run build --serial`.
 
-> **Build finished instantly or missing `verified-profile-tree.ts`?** Check `pnpm exec node -v`. On Node.js 23, the build script can exit successfully without running any stages. Switch to Node.js 24.22.3 and rerun `pnpm install --frozen-lockfile && pnpm build`. Look for the `run-gates` summary before starting the CLI.
+## What is verified?
 
-For a single terminal task, use `pnpm vdsh headless "summarize this workspace"`. If you have installed a custom `tui` profile, launch it with `pnpm vdsh tui`. RC.2 ships the Web UI and headless mode.
+Verus checks the Rust microkernel’s control logic. The proofs rely on the host, native plugins and operating system to carry out the kernel’s decisions.
 
-Check the kernel before starting a session.
+`vdsh --vh-verify` compares the embedded kernel with its recorded SHA-256 digest.
 
-```sh
-pnpm vdsh --vh-status
-pnpm vdsh --vh-verify
-```
-
-[Architecture](docs/sedsh/ARCHITECTURE.md) · [Security differences](docs/SECURITY_DIFFERENCES.md) · [Maintainer guide](docs/UPSTREAM_SYNC.md) · [Mascot gallery](docs/assets/brand/GALLERY.md)
-
-> **Built on DeepSeek Harness.** Thank you to the DeepSeek-AI team and every [upstream contributor](https://github.com/deepseek-ai/deepseek-harness/graphs/contributors) for the open-source foundation of this independent, security-hardened fork.
-
----
-
-> The original [DeepSeek Harness README](https://github.com/deepseek-ai/deepseek-harness/blob/3c8592f5417a5cb74e52832ac656260f3a3b58ee/README.md) follows unchanged. Its npm and clone commands install upstream DSH. Use the [veriDSH instructions above](#run-veridsh) for this edition.
-
-# DeepSeek Harness
-
-English | [中文](README.zh.md)
-
-DeepSeek Harness (`dsh`) is an open-source agent harness developed by [DeepSeek AI](https://deepseek.com).
-
-It is built on an **everything-is-a-plugin** architecture and powered by [Cordis](https://github.com/cordiverse/cordis), whose design is described in [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512).
-
-Documentation: [https://deepseek-harness.github.io/deepseek-harness/](https://deepseek-harness.github.io/deepseek-harness/)
-
-## Developer preview
-
-DeepSeek Harness is in _developer preview_ and iterating rapidly. **THERE WILL BE COMPATIBILITY-BREAKING CHANGES.**
-
-Review the [safety notice](SAFETY.md) before running the project.
-
-## Run
-
-### Run from `npm`
-
-Install `Node.js`, then run:
-
-```sh
-npx @deepseek-ai/dsh web
-```
-
-The command starts the Web UI at `http://127.0.0.1:3080` by default and opens it in the default browser for a local launch. An SSH launch only prints the host URL because the SSH client or editor owns the local forwarded address. Pass `--no-open` to run the server without opening a browser. See [Web UI guide](docs/user/guide/index.md).
-
-### Run from source
-
-To run from a repository checkout:
-
-```sh
-git clone https://github.com/deepseek-ai/deepseek-harness.git
-cd deepseek-harness
-pnpm install
-pnpm run build
-pnpm dsh web
-```
-
-`pnpm run build` prepares the repository artifacts. `pnpm dsh web` uses those built artifacts without rebuilding.
-
-## Community and support
-
-- Submit feedback or bug reports through [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions).
-- Add the [`dsh-plugin`](https://github.com/topics/dsh-plugin) topic to your plugin repository for discoverability.
-- Join <a href="https://discord.gg/4MrtZUhpxg">DeepSeek Harness Discord community</a>.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Development
-
-Start with the [development guide](docs/development.md) and [architecture documentation](docs/architecture.md).
-
-`pnpm run dev:web` builds, serves, and rebuilds client bundles on source edits in one terminal, and `make help` lists the matching Make targets for Web and Desktop; the guide's application commands section owns the full table.
-
-For agents, follow [AGENTS.md](AGENTS.md).
+[Architecture](https://github.com/vharness/veriDSH/blob/veriDSH/docs/sedsh/ARCHITECTURE.md) · [Security differences](https://github.com/vharness/veriDSH/blob/veriDSH/docs/SECURITY_DIFFERENCES.md) · [Maintainer guide](https://github.com/vharness/veriDSH/blob/veriDSH/docs/UPSTREAM_SYNC.md)
 
 ## Citation
 
+If you use veriDSH in your research, please cite the [vHarness paper](https://arxiv.org/abs/2612.20556).
+
 ```bibtex
-@misc{deepseek-harness2026,
-  title={DeepSeek Harness: Everything is a Plugin},
-  author={DeepSeek-AI},
-  year={2026},
-  publisher={GitHub},
-  howpublished={\url{https://github.com/deepseek-ai/deepseek-harness}},
+@article{vharness,
+      title={vHarness: Formally Verifying AI Agent Harnesses via a Microkernel Architecture},
+      author={Hengbin Zhang and Dong Du and Erhu Feng and Ming Fu and Yubin Xia and Haibo Chen},
+      year={2026},
+      eprint={2612.20556},
+      archivePrefix={arXiv},
+      primaryClass={cs.OS},
+      url={https://arxiv.org/abs/2612.20556},
 }
 ```
 
-## License
+## License and acknowledgments
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-Third-party dependencies and their licenses are disclosed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+veriDSH builds on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) by DeepSeek AI and its contributors. See the [upstream documentation](https://deepseek-harness.github.io/deepseek-harness/) for the original project.
