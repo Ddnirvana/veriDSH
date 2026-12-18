@@ -54,6 +54,7 @@ jobs:
           packages/client/ui-brand-veridsh/tests/ scripts/doc-standard.spec.ts scripts/verify-doc-ownership.spec.ts
           packages/boot/plugin-manager/tests/manager.spec.ts
           packages/sdk/client/tests/launch.spec.ts
+          packages/shell/tool-bash/tests/tools.spec.ts packages/client/ui-tool/tests/terminal-card.client.spec.tsx
           packages/test-support/client-runtime/tests/assembly-test-client.client.spec.ts
           packages/util/file-operations/tests/verified-publish.spec.ts
           packages/core/agent-loop/tests/ packages/core/session-store/tests/

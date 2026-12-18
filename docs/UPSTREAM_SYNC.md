@@ -2,7 +2,7 @@
 
 ## Branches and compatibility
 
-The [veriDSH fork](https://github.com/vharness/veriDSH) maintains the verified edition on `veriDSH`. Its supported base is [DeepSeek Harness RC.3](https://github.com/deepseek-ai/deepseek-harness/tree/181d6850adc0aee018af2e4d66def7f42f23e3be). The stock `master` branch can be ahead of that base. Use the supported commit for regression comparisons.
+The [veriDSH fork](https://github.com/vharness/veriDSH) maintains the verified edition on `veriDSH`. Its supported base is [DeepSeek Harness RC.4](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3). The stock `master` branch can be ahead of that base. Use the supported commit for regression comparisons.
 
 ## Check the distribution
 

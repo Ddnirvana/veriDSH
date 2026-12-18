@@ -1,5 +1,6 @@
 import { publishDshObservers, StaleChildResult } from '@deepseek-ai/cordis'
 import { dispatchArguments, ownershipFor } from './mcp-arguments.ts'
+import { executionParameters } from './model-description.ts'
 import { ToolArgsError } from './schema.ts'
 import { isDshParallelClassification } from '@deepseek-ai/cordis'
 import { dshJsonContainer, dshValueEnvelope, dshOutputRoute, DshOutputRoute, dshApplyFinalContent, dshMaterialization } from '@deepseek-ai/cordis'
@@ -354,8 +355,9 @@ export class ToolExecutionPipeline {
       const tool = exec.definition
       if (tool) {
         const input=dispatchArguments(tool.execute,exec.arguments)
-        verified.approveArguments(exec,tool,tool.parameters,input,ownershipFor(tool),(snapshot)=>{
-          const violations=validateJsonSchemaValue(tool.parameters,snapshot,'')
+        const parameters = executionParameters(tool)
+        verified.approveArguments(exec,tool,parameters,input,ownershipFor(tool),(snapshot)=>{
+          const violations=validateJsonSchemaValue(parameters,snapshot,'')
           if (violations.length) throw new ToolArgsError(violations)
         })
       }
@@ -423,7 +425,7 @@ export class ToolExecutionPipeline {
       const tool = this.capturedDefinition(exec)
       const input=dispatchArguments(tool.execute,exec.arguments)
       // Preserve DSH's frozen argument identity across callbacks and the tool body.
-      this.ctx[Context.root].fiber._disposables.toolControl().checkBody(exec,tool,tool.parameters,input,ownershipFor(tool))
+      this.ctx[Context.root].fiber._disposables.toolControl().checkBody(exec,tool,executionParameters(tool),input,ownershipFor(tool))
       state.bodyInvoked = true
       const returned = await tool.execute(input, exec)
       const result = this.createSuccessResult(exec, tool, returned)
