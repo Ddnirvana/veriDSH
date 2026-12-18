@@ -51,7 +51,7 @@ jobs:
       # The seeded history round trips can exceed five seconds on shared macOS runners.
       - run: >-
           pnpm exec vitest run --maxWorkers=2 --testTimeout=30000 scripts/sedsh/spill.spec.ts
-          packages/client/ui-brand-veridsh/tests/ scripts/doc-standard.spec.ts
+          packages/client/ui-brand-veridsh/tests/ scripts/doc-standard.spec.ts scripts/verify-doc-ownership.spec.ts
           packages/boot/plugin-manager/tests/manager.spec.ts
           packages/sdk/client/tests/launch.spec.ts
           packages/util/file-operations/tests/verified-publish.spec.ts
