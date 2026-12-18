@@ -1,7 +1,7 @@
 name: veriDSH
 on:
   push:
-    branches: [veriDSH]
+    branches: [veriDSH, 'integrate/veridsh-rc*']
   pull_request:
     branches: [veriDSH]
   workflow_dispatch:
