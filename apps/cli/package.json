@@ -11,6 +11,7 @@
     "directory": "apps/cli"
   },
   "type": "module",
+  "dshSdkEntry": "lib/bin.js",
   "bin": {
     "vdsh": "lib/vdsh.js"
   },

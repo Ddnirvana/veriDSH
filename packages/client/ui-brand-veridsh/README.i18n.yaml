@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/client/ui-brand-veridsh/README.md
+/:
+  en: 3f3942655957a0f1
+  zh: 926fb9ca719988fd
+/deepseek-ai-dsh-client-ui-brand-veridsh:
+  en: 46d379332a6064ad
+  zh: ba470b8f8640f9ad
+/deepseek-ai-dsh-client-ui-brand-veridsh/summary:
+  en: c9ce490c4d7c7f37
+  zh: 3c1fb4ab00a9b05e
+/deepseek-ai-dsh-client-ui-brand-veridsh/table-of-contents:
+  en: 9d149f6a9885b15d
+  zh: 1fafa70589c637e1
+/deepseek-ai-dsh-client-ui-brand-veridsh/use-this-package:
+  en: ac15fdbe6d3f68bf
+  zh: 2c852837ccc23364
+/deepseek-ai-dsh-client-ui-brand-veridsh/understand-the-implementation:
+  en: dc449cb3b49dce01
+  zh: c84aeab9a8993b92
+/deepseek-ai-dsh-client-ui-brand-veridsh/model-experience:
+  en: 970785e4b7adcc25
+  zh: 375397f7f6e2fa91
+/deepseek-ai-dsh-client-ui-brand-veridsh/dev-note:
+  en: bfa46aaab03021c6
+  zh: 27f04d793e894f16

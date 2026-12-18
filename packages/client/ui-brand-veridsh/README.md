@@ -1,13 +1,41 @@
-# veriDSH brand
+---
+description: "veriDSH sidebar artwork and welcome animation for Web and Desktop."
+kind: "package-reference"
+---
 
-The [Web bundle](../../bundle/web-app/cordis.patch.yml) selects this client plugin for Web and Desktop. Keep one brand in the bundle. The upstream `ui-brand-official` package stays intact and its click-triggered background is outside this composition.
+# @deepseek-ai/dsh-client-ui-brand-veridsh
 
-The sidebar owns navigation. This plugin supplies `sidebar.brand.mark` and `sidebar.brand.name`, including the local build copy action. The `conversation.hero.frame` layer identifies standalone blank sessions. The `conversation.hero.brand.mark` occupant plays the introduction once per client runtime, then shows the theme-aware mark. Reduced motion, embedded chats and unavailable artwork keep the static mark.
+English | [中文](README.zh.md)
 
-The transparent WebP contains two rows of four 440 × 450 cells. The upper row holds the far wing, wing, whale and chest. The lower row holds the sword arm, free arm, helmet and complete pose. CSS aligns the cells in one coordinate system.
+## Summary
 
-After syncing upstream, check the four slot contracts, the Web bundle selection and the sidebar version copy behavior. Run `pnpm exec vitest run packages/client/ui-brand-veridsh` and `pnpm build`. Open a new Web client and check the first blank session, the next session, collapsed navigation and reduced motion.
+Web and Desktop show the veriDSH mark in the sidebar. Copy the build version there. The first blank conversation plays a short animation. Later conversations in the same client use the static mark. Embedded chats and users who prefer reduced motion skip the animation.
 
-## Model experience
+## Table of Contents
 
-The plugin only changes presentation. It contributes no prompts, tools or session events.
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Model Experience](#model-experience)
+- [Dev Note](#dev-note)
+
+<a id="use-this-package"></a>
+## Use this package
+
+The [Web bundle](../../bundle/web-app/cordis.patch.yml) selects this plugin for both clients. Select one brand per bundle. The upstream `ui-brand-official` package remains available separately.
+
+<a id="understand-the-implementation"></a>
+## Understand the implementation
+
+The [client entry](src/client/index.ts) registers `sidebar.brand.mark` and `sidebar.brand.name`. The `conversation.hero.frame` layer identifies standalone blank conversations. The `conversation.hero.brand.mark` slot claims the animation once per client runtime and falls back to the static mark if artwork fails to load.
+
+The transparent WebP uses two rows of four 440 × 450 cells. The upper row holds the far wing, wing, whale and chest. The lower row holds the sword arm, free arm, helmet and complete pose. CSS aligns all eight cells.
+
+<a id="model-experience"></a>
+## Model Experience
+
+The plugin contributes no prompts, tools or session events.
+
+<a id="dev-note"></a>
+## Dev Note
+
+After a sync, run `pnpm exec vitest run packages/client/ui-brand-veridsh` and `pnpm build`. Check the first and second blank conversations, the collapsed sidebar, version copying and reduced motion.

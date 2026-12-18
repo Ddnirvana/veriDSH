@@ -39,6 +39,7 @@ export interface DshNodeLaunch {
 interface PackageManifest {
   version?: unknown
   bin?: unknown
+  dshSdkEntry?: unknown
 }
 
 /** Read a package manifest from one resolved package.json URL. */
@@ -58,9 +59,11 @@ export function resolveDshBinFromManifests(dshManifestUrl: string, clientManifes
   if (typeof dshManifest.version !== 'string' || dshManifest.version !== clientManifest.version) {
     throw new Error(`dsh SDK client ${String(clientManifest.version)} requires the same dsh version, got ${String(dshManifest.version)}`)
   }
-  const bin = typeof dshManifest.bin === 'object' && dshManifest.bin !== null
+  // The fork exposes only vdsh on PATH. The SDK starts the same verified
+  // runtime through its non-interactive entry, without claiming the dsh name.
+  const bin = dshManifest.dshSdkEntry ?? (typeof dshManifest.bin === 'object' && dshManifest.bin !== null
     ? (dshManifest.bin as Record<string, unknown>).dsh
-    : dshManifest.bin
+    : dshManifest.bin)
   if (typeof bin !== 'string' || bin === '') throw new Error('@deepseek-ai/dsh declares no dsh executable')
   return resolve(dirname(fileURLToPath(dshManifestUrl)), bin)
 }

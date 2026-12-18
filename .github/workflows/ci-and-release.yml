@@ -25,10 +25,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-24.04
-          # Hosted arm64 queues can expire before checkout. Keep both native targets selectable.
-          - ${{ inputs.apple_silicon && 'macos-15' || 'macos-15-intel' }}
+        # Produce all three native archives from a single release candidate.
+        os: >-
+          ${{ fromJSON(startsWith(github.ref, 'refs/heads/integrate/veridsh-rc')
+            && '["ubuntu-24.04","macos-15-intel","macos-15"]'
+            || inputs.apple_silicon && '["ubuntu-24.04","macos-15"]'
+            || '["ubuntu-24.04","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -49,11 +51,21 @@ jobs:
       # The seeded history round trips can exceed five seconds on shared macOS runners.
       - run: >-
           pnpm exec vitest run --maxWorkers=2 --testTimeout=30000 scripts/sedsh/spill.spec.ts
-          packages/client/ui-brand-veridsh/tests/
+          packages/client/ui-brand-veridsh/tests/ scripts/doc-standard.spec.ts
+          packages/boot/plugin-manager/tests/manager.spec.ts
+          packages/sdk/client/tests/launch.spec.ts
           packages/util/file-operations/tests/verified-publish.spec.ts
           packages/core/agent-loop/tests/ packages/core/session-store/tests/
           packages/core/tools/tests/ packages/core/scope/tests/ packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts
       - run: pnpm vh:pack-release
+      - name: Check the extracted native archive
+        shell: bash
+        run: |
+          dest=$(mktemp -d)
+          tar -xzf dist/veriDSH-*.tar.gz -C "$dest"
+          cd "$dest"
+          veriDSH/bin/vdsh --vh-verify
+          veriDSH/bin/vdsh --vh-status
       - uses: actions/upload-artifact@v4
         with:
           name: veriDSH-${{ runner.os }}-${{ runner.arch }}
