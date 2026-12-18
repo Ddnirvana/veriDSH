@@ -2,6 +2,8 @@ name: veriDSH
 on:
   push:
     branches: [veriDSH]
+  pull_request:
+    branches: [veriDSH]
   workflow_dispatch:
     inputs:
       apple_silicon:
@@ -44,8 +46,10 @@ jobs:
       - run: pnpm run build --serial
       - run: pnpm vh:prepare
       - run: pnpm vh:smoke
+      # The seeded history round trips can exceed five seconds on shared macOS runners.
       - run: >-
-          pnpm exec vitest run scripts/sedsh/spill.spec.ts
+          pnpm exec vitest run --maxWorkers=2 --testTimeout=30000 scripts/sedsh/spill.spec.ts
+          packages/client/ui-brand-veridsh/tests/
           packages/util/file-operations/tests/verified-publish.spec.ts
           packages/core/agent-loop/tests/ packages/core/session-store/tests/
           packages/core/tools/tests/ packages/core/scope/tests/ packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts
