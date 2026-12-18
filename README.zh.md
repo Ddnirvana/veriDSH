@@ -36,14 +36,33 @@
 
 ## 快速开始
 
-安装 Node.js，从 [Releases](https://github.com/vharness/veriDSH/releases) 下载适合你平台的压缩包并解压。进入解压后的 `veriDSH` 目录，检查内核并启动 Web 界面。
+请使用 Node.js 24.22.3。你可以同时安装上游的 `dsh` 和 `vdsh`。
+
+### macOS
+
+[RC.4 安装脚本](scripts/sedsh/install-macos.sh) 会按 Node.js 的架构选择安装包，核对 SHA-256，并在启动 Web 界面前测试会话文件锁。请在可写且没有 `veriDSH-rc4` 子目录的文件夹中运行以下命令。
 
 ```sh
-./bin/vdsh --vh-status
-./bin/vdsh web
+(
+  set -e
+  script=$(mktemp)
+  trap 'rm -f "$script"' EXIT
+  /usr/bin/curl -q -fsSL --proto '=https' https://raw.githubusercontent.com/vharness/veriDSH/veriDSH/scripts/sedsh/install-macos.sh -o "$script"
+  printf '%s  %s\n' '4b67a918efa4b3f5f173975d3b9b7abb4f71fef1f77a5b74d6f8a397c1254c14' "$script" | /usr/bin/shasum -a 256 -c -
+  /bin/sh "$script"
+) && ./veriDSH-rc4/veriDSH/bin/vdsh web
 ```
 
-第一条命令会输出 `veriDSH verified SHA-256` 和内核构建信息，无需 API 密钥。`vdsh` 可以与原版 `dsh` 共存。
+如果 macOS 拦截了浏览器下载包中的 `system.node`，请先退出旧服务，再使用新目录。RC.4 的 `--vh-verify` 只校验内核，请确认终端还显示 `veriDSH native session lock OK`。下次启动时运行 `./veriDSH-rc4/veriDSH/bin/vdsh web`。如果设备要求软件必须经过公证，请在许可范围内[从源码构建](#run-from-source)或联系管理员。请保持 macOS 门禁功能开启。
+
+### Linux
+
+从 [Releases](https://github.com/vharness/veriDSH/releases) 下载 Linux x64 压缩包，解压后进入 `veriDSH` 目录运行以下命令。
+
+```sh
+./bin/vdsh --vh-verify
+./bin/vdsh web
+```
 
 ### 运行第一个任务
 

@@ -36,14 +36,33 @@ You keep the DeepSeek Harness terminal, Web UI, providers and plugins. Inside th
 
 ## Quick start
 
-Install Node.js, then download and extract the archive for your platform from [Releases](https://github.com/vharness/veriDSH/releases). In the extracted `veriDSH` directory, check the kernel and start the Web UI.
+Use Node.js 24.22.3. You can keep upstream `dsh` installed alongside `vdsh`.
+
+### macOS
+
+The [RC.4 installer](scripts/sedsh/install-macos.sh) selects the archive for your Node.js architecture, verifies its SHA-256 and tests the native session lock before starting the Web UI. Run this in a writable folder without an existing `veriDSH-rc4` directory.
 
 ```sh
-./bin/vdsh --vh-status
-./bin/vdsh web
+(
+  set -e
+  script=$(mktemp)
+  trap 'rm -f "$script"' EXIT
+  /usr/bin/curl -q -fsSL --proto '=https' https://raw.githubusercontent.com/vharness/veriDSH/veriDSH/scripts/sedsh/install-macos.sh -o "$script"
+  printf '%s  %s\n' '4b67a918efa4b3f5f173975d3b9b7abb4f71fef1f77a5b74d6f8a397c1254c14' "$script" | /usr/bin/shasum -a 256 -c -
+  /bin/sh "$script"
+) && ./veriDSH-rc4/veriDSH/bin/vdsh web
 ```
 
-The first command prints `veriDSH verified SHA-256` and the kernel build details. It works without an API key. You can keep the original `dsh` installed alongside `vdsh`.
+If macOS blocked `system.node` in a browser download, quit the previous server and use the new copy. RC.4's `--vh-verify` checks the kernel alone. Wait for `veriDSH native session lock OK`. To restart, run `./veriDSH-rc4/veriDSH/bin/vdsh web`. If your Mac requires notarized software, use an approved [source build](#run-from-source) or contact your administrator. Keep Gatekeeper enabled.
+
+### Linux
+
+Download the Linux x64 archive from [Releases](https://github.com/vharness/veriDSH/releases). Extract it and run these commands in the `veriDSH` directory.
+
+```sh
+./bin/vdsh --vh-verify
+./bin/vdsh web
+```
 
 ### Run your first task
 

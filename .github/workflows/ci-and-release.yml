@@ -40,6 +40,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
+      - name: Check the published macOS installer on release branches
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/integrate/veridsh-rc')
+        run: |
+          dest=$(mktemp -d)
+          cd "$dest"
+          sh "$GITHUB_WORKSPACE/scripts/sedsh/install-macos.sh"
+          cp "$GITHUB_WORKSPACE/scripts/sedsh/check-session-lock.mjs" veriDSH-rc4/veriDSH/bin/
+          node veriDSH-rc4/veriDSH/bin/check-session-lock.mjs
       - uses: pnpm/action-setup@v4
       - run: node --test scripts/sedsh/distribution.test.mjs
       - run: node scripts/sedsh/prepare.mjs
@@ -68,6 +76,19 @@ jobs:
           cd "$dest"
           veriDSH/bin/vdsh --vh-verify
           veriDSH/bin/vdsh --vh-status
+          # Exercise lazy loading in the extracted copy only. A Wasm-only check would pass.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            addon="veriDSH/node_modules/@deepseek-ai/node-addon-system-darwin-$(node -p 'process.arch')/bin/system.node"
+            mv "$addon" "$dest/held.node"
+            if veriDSH/bin/vdsh --vh-verify > "$dest/check.log" 2>&1; then
+              echo 'Verification accepted a missing session lock module'
+              exit 1
+            fi
+            grep -F 'session lock check failed' "$dest/check.log"
+            grep -F 'system.node' "$dest/check.log"
+            mv "$dest/held.node" "$addon"
+            veriDSH/bin/vdsh --vh-verify
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: veriDSH-${{ runner.os }}-${{ runner.arch }}

@@ -31,7 +31,17 @@ try {
     copyFileSync(join('vendor/vharness-dist', file), join(dest, 'licenses', 'vharness', file))
   }
   mkdirSync(join(dest, 'bin'), { recursive: true })
-  const launcher = '#!/bin/sh\nexec node "$(dirname "$0")/../node_modules/@deepseek-ai/dsh/lib/vdsh.js" "$@"\n'
+  copyFileSync(new URL('./check-session-lock.mjs', import.meta.url), join(dest, 'bin/check-session-lock.mjs'))
+  const launcher = `#!/bin/sh
+set -e
+here=$(dirname "$0")
+# A valid kernel digest alone cannot establish that macOS permits native session locks.
+if [ "$1" = "--vh-verify" ]; then
+  node "$here/../node_modules/@deepseek-ai/dsh/lib/vdsh.js" "$@"
+  exec node "$here/check-session-lock.mjs"
+fi
+exec node "$here/../node_modules/@deepseek-ai/dsh/lib/vdsh.js" "$@"
+`
   writeFileSync(join(dest, 'bin/vdsh'), launcher, { mode: 0o755 })
   copyFileSync(join(dest, 'bin/vdsh'), join(dest, 'bin/veridsh'))
   copyFileSync(join(dest, 'bin/vdsh'), join(dest, 'bin/sedsh'))
