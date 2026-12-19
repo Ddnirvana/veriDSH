@@ -1,15 +1,12 @@
-# veriDSH
+# ![veriDSH](docs/assets/brand/veriDSH-light.png)
+
+<div align="center">
 
 English | [中文](README.zh.md)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/hero-evolution-dark.png">
-    <img src="docs/assets/brand/hero-evolution-light.png" width="100%" alt="DeepSeek Harness and vHarness combine to form veriDSH.">
-  </picture>
-</p>
+</div>
 
-<p align="center"><strong>DeepSeek Harness with a formally verified microkernel.</strong></p>
+<p align="center"><strong>The world’s first agent harness with a formally verified microkernel.</strong></p>
 
 <p align="center">
   <a href="https://github.com/vharness/veriDSH/releases"><img alt="veriDSH Releases" src="https://img.shields.io/badge/download-releases-1462E8"></a>
@@ -18,19 +15,21 @@ English | [中文](README.zh.md)
   <a href="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml/badge.svg?branch=veriDSH"></a>
 </p>
 
-**veriDSH** is an independent fork of DeepSeek Harness, a plugin-based framework for AI agents that read code, edit files and run commands.
-
 ## Why veriDSH?
 
 You hit **Ctrl-C** halfway through a batch of tool calls. One file has already changed. Another call is waiting for permission. You give the agent new instructions. What happens when the old permission callback finally returns?
 
 **veriDSH rejects the late approval.** It keeps the completed result and records a cancellation marker for the unfinished call. The next prompt contains both outcomes, so the model can see which work remains.
 
-You keep the DeepSeek Harness terminal, Web UI, providers and plugins. Inside the same process, **vHarness** runs as [WebAssembly](vendor/vharness-dist/sdk/dsh/wasm-manifest.json) and enforces three rules.
+**veriDSH is 100% compatible with DeepSeek Harness** at the interface level. You can keep using the same terminal, Web UI, providers and plugins.
+
+Inside the same process, **vHarness** runs as [WebAssembly](vendor/vharness-dist/sdk/dsh/wasm-manifest.json) and enforces three rules.
 
 - **Keep the conversation intact.** Each tool call stays paired with its result or a cancellation marker. Steering waits for the batch to close. Recovery fences off unfinished work.
 - **Run only what you approved.** A single-use permission binds the live turn to the approved arguments. Managed file tools check workspace paths and compare the original file before publishing an edit.
 - **Reload without crossing generations.** The kernel rejects dependency cycles and tracks cleanup. A timed-out disposer leaves its resource quarantined.
+
+https://github.com/user-attachments/assets/109df7ae-0ee7-47a2-a9e9-1f69546177e3
 
 <a id="run"></a>
 

@@ -2,33 +2,33 @@
 # section, a hash of its English and Chinese blocks outside code blocks and generated regions.
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write README.md
-/veridsh:
-  en: 7b1fbf1a940f8760
-  zh: b2f0b9870e462807
-/veridsh/why-veridsh:
-  en: fe2b807295615190
-  zh: 7d08b2c2c4ce1bcb
-/veridsh/quick-start:
+/section:
+  en: 28384e0bead3bc80
+  zh: 804c0ae21639308c
+/section/why-veridsh:
+  en: d27840d354167a81
+  zh: 10b71c364bdc1d7c
+/section/quick-start:
   en: 543053c5b774444e
   zh: 6de43551f210b1c2
-/veridsh/quick-start/macos:
+/section/quick-start/macos:
   en: 448e57b55a21a39b
   zh: 8fb5e12ae801274d
-/veridsh/quick-start/linux:
+/section/quick-start/linux:
   en: f4a58bacdfa1cc7a
   zh: b4a2e03fc4f58db8
-/veridsh/quick-start/run-your-first-task:
+/section/quick-start/run-your-first-task:
   en: ea144207bd140ae5
   zh: 74e8a8dd9e05c2c5
-/veridsh/build-from-source:
+/section/build-from-source:
   en: 8fafc577e6675396
   zh: d1a56ec70f25086b
-/veridsh/what-is-verified:
+/section/what-is-verified:
   en: cd8507603ea38bc5
   zh: d9b5bc0c9c3ed862
-/veridsh/citation:
+/section/citation:
   en: 17bf92da1212f5c5
   zh: 4ae2b177914402a9
-/veridsh/license-and-acknowledgments:
+/section/license-and-acknowledgments:
   en: b150da6b247af17d
   zh: 975da74626182447
