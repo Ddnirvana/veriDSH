@@ -1,15 +1,12 @@
-# veriDSH
+# ![veriDSH](docs/assets/brand/veriDSH-light.png)
+
+<div align="center">
 
 [English](README.md) | 中文
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/hero-evolution-dark.png">
-    <img src="docs/assets/brand/hero-evolution-light.png" width="100%" alt="DeepSeek Harness 与 vHarness 结合，构成 veriDSH。">
-  </picture>
-</p>
+</div>
 
-<p align="center"><strong>集成形式化验证微内核的 DeepSeek Harness。</strong></p>
+<p align="center"><strong>全球首个搭载形式化验证微内核的智能体框架。</strong></p>
 
 <p align="center">
   <a href="https://github.com/vharness/veriDSH/releases"><img alt="veriDSH Releases" src="https://img.shields.io/badge/download-releases-1462E8"></a>
@@ -18,19 +15,21 @@
   <a href="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml/badge.svg?branch=veriDSH"></a>
 </p>
 
-**veriDSH** 是 DeepSeek Harness 的独立分支。DeepSeek Harness 是一个插件化的智能体框架，能让智能体阅读代码、编辑文件和执行命令。
-
 ## 为什么选择 veriDSH？
 
 一批工具调用执行到一半，你按下了 **Ctrl-C**。一个文件已经修改，另一个工具还在等待授权。你给智能体下达了新指令。这时，之前的授权请求才收到批准，会发生什么？
 
 **veriDSH 会拒绝这次迟到的授权。** 它保留已完成的结果，并为未完成的调用记录取消标记。下一轮提示会包含这两项信息，模型就能知道还有哪些工作没做完。
 
-你可以继续使用 DeepSeek Harness 的终端、Web 界面、模型服务商和插件。**vHarness** 以 [WebAssembly](vendor/vharness-dist/sdk/dsh/wasm-manifest.json) 形式在同一进程中运行，执行以下三条规则。
+**veriDSH 在接口层面与 DeepSeek Harness 100% 兼容。** 你可以继续使用原有的终端、Web 界面、模型服务商和插件。
+
+**vHarness** 以 [WebAssembly](vendor/vharness-dist/sdk/dsh/wasm-manifest.json) 形式在同一进程中运行，执行以下三条规则。
 
 - **保持对话完整。** 每次工具调用都对应一条结果或取消标记。新指令会等到当前批次结束后再生效。恢复会话时，系统会隔离未完成的工作。
 - **只执行你批准的操作。** 每次授权只能使用一次，且仅适用于当前轮次和已批准的参数。受管文件工具会检查工作区路径，并在写入修改前比对原文件。
 - **隔离重载前后的插件。** 内核拒绝循环依赖，跟踪资源清理进度。如果清理超时，相关资源会继续隔离。
+
+https://github.com/user-attachments/assets/299745be-d4c2-466c-af73-147a5c24e005
 
 <a id="run"></a>
 
