@@ -37,7 +37,9 @@ env:
 jobs:
   lifecycle:
     name: Issue lifecycle
+    # Forks without the project App cannot update the upstream board.
     if: >-
+      vars.DSH_ISSUE_APP_CLIENT_ID != '' &&
       (github.event_name != 'pull_request_review' || github.event.review.state == 'changes_requested') &&
       (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.body != null)
     runs-on: ubuntu-latest
