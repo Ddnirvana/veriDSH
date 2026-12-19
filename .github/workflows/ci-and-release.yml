@@ -50,8 +50,10 @@ jobs:
           node veriDSH-rc4/veriDSH/bin/check-session-lock.mjs
       - uses: pnpm/action-setup@v4
       - run: node --test scripts/sedsh/distribution.test.mjs
-      - run: node scripts/sedsh/prepare.mjs
       - run: pnpm install --frozen-lockfile
+      # Upstream tools load Cordis before the build can prepare adapters.
+      - name: Load Cordis immediately after a clean install
+        run: node --import tsx/esm --input-type=module -e "await import('./vendor/cordis/src/context.ts')"
       # The two aggregate TypeScript checks can exhaust hosted runner memory when they overlap bundling.
       - run: pnpm run build --serial
       - run: pnpm vh:prepare

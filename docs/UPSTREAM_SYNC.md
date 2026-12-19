@@ -2,11 +2,11 @@
 
 ## Branches and compatibility
 
-The [veriDSH fork](https://github.com/vharness/veriDSH) maintains the verified edition on `veriDSH`. Its supported base is [DeepSeek Harness RC.4](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3). The stock `master` branch can be ahead of that base. Use the supported commit for regression comparisons.
+The [veriDSH fork](https://github.com/vharness/veriDSH) maintains the verified edition on `veriDSH`. For regression comparisons against this source tree, use [DeepSeek Harness at `9e7a0955`](https://github.com/deepseek-ai/deepseek-harness/commit/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b), 258 commits beyond [RC.4](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3). The published RC.4 binaries still use the release tag.
 
 ## Check the distribution
 
-The [runtime inventory](../vendor/vharness-dist/runtime.json) pins the compiled modules, declarations, kernel, manifest and notices. The build checks the inventory digest and its exact file set before preparing local modules. The [kernel manifest](../vendor/vharness-dist/sdk/dsh/wasm-manifest.json) records the toolchain and binary digest. The checks establish consistency with the selected revision. Obtain that revision from a trusted source.
+The [runtime inventory](../vendor/vharness-dist/runtime.json) pins the compiled modules, declarations, kernel, manifest and notices. The workspace prepare hook checks the inventory digest and file set, then generates local entrypoints for tools that import Cordis before a build. If install scripts are disabled, run `pnpm vh:prepare` before using these tools. The build repeats the integrity check. The [kernel manifest](../vendor/vharness-dist/sdk/dsh/wasm-manifest.json) records the toolchain and binary digest. The checks establish consistency with the selected revision. Obtain that revision from a trusted source.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -19,21 +19,22 @@ pnpm vh:smoke
 
 Use `pnpm vh:pack-release` after a clean build to create a platform archive and checksum in `dist/`. The package step checks the staged runtime before creating the archive. Publish only the checked files. Never add an SDK checkout, source maps or build directories to an archive.
 
-## Integrate a supported upstream tag
+## Integrate an upstream revision
 
-Start in a clean fork checkout. Add the fetch remote once. Substitute the selected tag for `TAG` below.
+Start in a clean fork checkout. Add the fetch remote once. Set `REF` to the selected release ref (for example, `refs/tags/dsh-v0.3.0-rc.4`) or `refs/heads/master` for a source-only update.
 
 ```sh
 git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
 git remote set-url --push upstream file:///dev/null
 git fetch origin veriDSH
 git switch -c integrate-dsh origin/veriDSH
-git fetch --no-tags upstream "refs/tags/$TAG"
+git fetch --no-tags upstream "$REF"
+git rev-parse FETCH_HEAD
 git diff --stat HEAD...FETCH_HEAD
 git merge --no-ff FETCH_HEAD
 ```
 
-Check each [integration boundary](sedsh/ARCHITECTURE.md) and regenerate affected catalogs. Run the build and checks above, then `pnpm test`. Compare failed files with the same upstream tag and [documented policy differences](SECURITY_DIFFERENCES.md) before advancing the branch.
+Check each [integration boundary](sedsh/ARCHITECTURE.md) and regenerate affected catalogs. Run the build and checks above, then `pnpm test`. Compare failed files with the exact fetched commit and [documented policy differences](SECURITY_DIFFERENCES.md) before advancing the branch.
 
 ## Runtime updates
 

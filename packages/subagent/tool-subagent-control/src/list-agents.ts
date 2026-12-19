@@ -3,7 +3,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+// Declares `ctx.agents`.
+import type {} from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
@@ -19,14 +20,16 @@ interface ListAgentsEntry {
 }
 
 /** Report turn activity without exposing whether the child is loaded. */
-function statusOf(agents: { get(id: SessionId): Agent | undefined }, id: SessionId): 'running' | 'inactive' {
-  const agent: (Agent & { readonly executingTurn?: boolean }) | undefined = agents.get(id)
-  return agent?.status === 'running' && agent.executingTurn !== false ? 'running' : 'inactive'
+function statusOf(agents: Pick<Context['agents'], 'get'>, id: SessionId): 'running' | 'inactive' {
+  const agent = agents.get(id)
+  if (agent?.status !== 'running') return 'inactive'
+  // A verified loop can still be draining after it has stopped executing the turn.
+  return 'executingTurn' in agent && agent.executingTurn === false ? 'inactive' : 'running'
 }
 
 /** Project one service row into the model-facing entry, or omit a one-shot or external child. */
 function project(
-  agents: { get(id: SessionId): Agent | undefined },
+  agents: Pick<Context['agents'], 'get'>,
   entry: SubagentDescendantListEntry,
 ): ListAgentsEntry | undefined {
   const name = entry.path ?? entry.id
