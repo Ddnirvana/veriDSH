@@ -72,6 +72,8 @@ https://github.com/user-attachments/assets/299745be-d4c2-466c-af73-147a5c24e005
 
 如果只想在终端执行一次任务，请设置环境变量 `DEEPSEEK_API_KEY`，然后在项目目录中运行 `/path/to/veriDSH/bin/vdsh headless "Summarize this project"`。
 
+https://github.com/user-attachments/assets/4a44144b-e435-41c3-863b-ddfc1bf729f2
+
 <a id="run-from-source"></a>
 
 ## 从源码构建
