@@ -72,6 +72,8 @@ Download the Linux x64 archive from [Releases](https://github.com/vharness/veriD
 
 For a single terminal task, set `DEEPSEEK_API_KEY` in your environment and run `/path/to/veriDSH/bin/vdsh headless "Summarize this project"` from your project directory.
 
+https://github.com/user-attachments/assets/4a44144b-e435-41c3-863b-ddfc1bf729f2
+
 <a id="run-from-source"></a>
 
 ## Build from source
