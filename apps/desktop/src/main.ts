@@ -74,6 +74,7 @@ import { DesktopQuitConfirmation } from './quit-confirmation.ts'
 import { hasLinuxTrayHost, hasLinuxTrayItem } from './linux-tray.ts'
 import { DesktopTray } from './tray.ts'
 import { DesktopBackgroundNotice } from './background-notice.ts'
+import { desktopBrand } from './brand.ts'
 
 let appImageWork = Promise.resolve()
 let canMoveImage = (): boolean => true
@@ -1273,10 +1274,12 @@ async function main(): Promise<void> {
     updates.dispose()
   })
 
-  const applicationIconPath = development ? join(app.getAppPath(), 'resources', 'icon-windows.png')
+  const developmentIcons = join(app.getAppPath(), 'resources', desktopBrand.resources)
+  const applicationIconPath = development ? join(developmentIcons, 'icon-windows.png')
     : join(process.resourcesPath, 'icon.png')
+  if (development) app.dock?.setIcon(join(developmentIcons, 'icon-macos.png'))
   app.setAboutPanelOptions({
-    applicationName: 'DeepSeek Harness',
+    applicationName: locale.messages.aboutProduct,
     applicationVersion: app.getVersion(),
     // The release has no separate build number; omit Electron's bundle version.
     version: '',
@@ -1373,7 +1376,7 @@ async function main(): Promise<void> {
     tray?.relabel()
   }
   refreshApplicationMenu()
-  const trayIconPath = development ? join(app.getAppPath(), 'resources', 'tray-windows.ico') : join(process.resourcesPath, 'tray.ico')
+  const trayIconPath = development ? join(developmentIcons, 'tray-windows.ico') : join(process.resourcesPath, 'tray.ico')
   const createDesktopTray = (): void => {
     // The tray is the way back to a hidden window; without it, relaunching the application still focuses it.
     try {

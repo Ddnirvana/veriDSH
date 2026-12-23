@@ -1,4 +1,5 @@
 /** Typed shell copy for every shipped language owned by the Electron shell. */
+import { desktopBrand, TEMPLATE_PRODUCT } from './brand.ts'
 
 export const en = {
   cliCommandMenu: 'Manage dsh Command…',
@@ -1633,7 +1634,20 @@ export const pt = {
   mandatoryNotification: 'Retorne ao aplicativo para confirmar a instalação e reinicie.',
 } satisfies DesktopMessages
 
-const dictionaries = { en, zh, ja, es, fr, de, ru, pt }
+function branded(messages: DesktopMessages): DesktopMessages {
+  const result = { ...messages }
+  for (const key of Object.keys(messages) as (keyof DesktopMessages)[]) {
+    const text = messages[key].replaceAll(TEMPLATE_PRODUCT, desktopBrand.product)
+    if (key === 'welcomeKeyDescription') result[key] = text.replace('Harness', desktopBrand.product)
+    else result[key] = text
+  }
+  return result
+}
+
+const dictionaries = {
+  en: branded(en), zh: branded(zh), ja: branded(ja), es: branded(es),
+  fr: branded(fr), de: branded(de), ru: branded(ru), pt: branded(pt),
+}
 
 /** Locale payload exposed to the Desktop-owned renderer. */
 export interface DesktopLocale {
@@ -1648,7 +1662,7 @@ export function resolveDesktopLocale(locale: string): DesktopLocale {
     const id = primary as keyof typeof dictionaries
     return { id: id === 'zh' ? 'zh-CN' : id, messages: dictionaries[id] }
   }
-  return { id: 'en', messages: en }
+  return { id: 'en', messages: dictionaries.en }
 }
 
 /**
