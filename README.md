@@ -119,4 +119,10 @@ If you use veriDSH in your research, please cite the [vHarness paper](https://ar
 
 [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-veriDSH builds on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) by DeepSeek AI and its contributors. See the [upstream documentation](https://deepseek-harness.github.io/deepseek-harness/) for the original project.
+veriDSH builds on [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). We are deeply grateful to the DSH team at DeepSeek AI and the community contributors. They deserve full credit for designing and implementing the original harness and its features.
+
+Our contribution is to integrate vHarness, a formally verified microkernel, into DSH. Our goal is to improve safety and reliability while preserving the features and user experience of DSH.
+
+We are committed to keeping veriDSH aligned with upstream DSH releases. Each veriDSH release will identify the DSH version it builds on and preserve the original release information, including release notes, contributor credits, copyright notices, and license terms.
+
+See the [upstream documentation](https://deepseek-harness.github.io/deepseek-harness/) for the original project.

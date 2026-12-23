@@ -119,4 +119,10 @@ Verus 验证 Rust 微内核的控制逻辑。证明依赖宿主、原生插件�
 
 [MIT](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
-veriDSH 基于 DeepSeek AI 和社区贡献者开发的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 构建。原项目的使用说明见[上游文档](https://deepseek-harness.github.io/deepseek-harness/)。
+veriDSH 基于 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 构建。我们衷心感谢 DeepSeek AI 的 DSH 团队和社区贡献者。原框架及其各项功能均由他们设计和实现。
+
+我们的工作是将经过形式化验证的微内核 vHarness 集成到 DSH 中，目标是在保留 DSH 原有功能和用户体验的同时，提升安全性和可靠性。
+
+我们承诺持续跟进 DSH 的上游版本。每个 veriDSH 发行版都会明确标注所基于的 DSH 版本，并完整保留上游的原始发布信息，包括发布说明、贡献者署名、版权声明和许可条款。
+
+原项目的使用说明见[上游文档](https://deepseek-harness.github.io/deepseek-harness/)。
