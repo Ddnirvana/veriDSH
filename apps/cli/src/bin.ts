@@ -54,7 +54,7 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
     }
     case 'plugin': {
       const { runPlugin } = await import('./plugin.ts')
-      process.exitCode = await runPlugin(invocation.profile, invocation.args, options.packageManager)
+      process.exitCode = await runPlugin(invocation.profile, invocation.args, options.packageManager, options.commandName)
       break
     }
     case 'dump-config': {
