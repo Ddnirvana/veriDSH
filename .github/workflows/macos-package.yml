@@ -62,6 +62,7 @@ env:
 
 jobs:
   package:
+    if: github.repository == 'deepseek-harness/deepseek-harness'
     outputs:
       directory: ${{ steps.retained.outputs.directory }}
       runner: ${{ steps.retained.outputs.runner }}

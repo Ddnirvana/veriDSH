@@ -48,7 +48,7 @@ env:
 
 jobs:
   runner-check:
-    if: inputs.runner_check_only
+    if: github.repository == 'deepseek-harness/deepseek-harness' && inputs.runner_check_only
     concurrency:
       group: ci4web-package
       queue: max
@@ -63,7 +63,7 @@ jobs:
           free -h
 
   package:
-    if: ${{ !inputs.runner_check_only }}
+    if: github.repository == 'deepseek-harness/deepseek-harness' && !inputs.runner_check_only
     permissions:
       contents: read
     concurrency:
