@@ -1639,7 +1639,7 @@ function branded(messages: DesktopMessages): DesktopMessages {
   for (const key of Object.keys(messages) as (keyof DesktopMessages)[]) {
     const text = messages[key].replaceAll(TEMPLATE_PRODUCT, desktopBrand.product)
     if (key === 'welcomeKeyDescription') result[key] = text.replace('Harness', desktopBrand.product)
-    else result[key] = text
+    else result[key] = key.startsWith('cliCommand') ? text.replaceAll(/\bdsh\b/gu, desktopBrand.command) : text
   }
   return result
 }

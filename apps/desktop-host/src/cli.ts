@@ -1,4 +1,4 @@
-/** Public dsh commands using the immutable runtime carried by the Desktop installation. */
+/** Public vdsh commands using the immutable runtime carried by the Desktop installation. */
 
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { runCli } from '@deepseek-ai/dsh/lib/bin.js'
@@ -20,6 +20,7 @@ export function runtimeArchivePath(runtimeDir: string): string | undefined {
  */
 export async function runDesktopCli(supportDir: string): Promise<void> {
   await runCli({
+    commandName: 'vdsh',
     manageDesktopProfile: true,
     packageManager: {
       command: process.execPath,

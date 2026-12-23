@@ -6,6 +6,8 @@
 
 ## 入口模式
 
+veriDSH 独立版和桌面版都将启动命令安装为 `vdsh`。使用本文示例时，请将开头的 `dsh` 换成 `vdsh`。启动器帮助和插件诊断会显示实际安装的命令名。profile 路径和 `--dsh-version` 保持不变。
+
 | 命令 | 用途 |
 |---|---|
 | `dsh <name>` / `dsh --profile <name>` | 启动位于 `$DSH_HOME/profiles/<name>` 的指定 profile。 |

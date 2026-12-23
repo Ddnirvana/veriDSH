@@ -6,6 +6,8 @@ The `dsh` command is the sole supported Node application launcher: profiles are 
 
 ## Entry modes
 
+The standalone and Desktop editions of veriDSH install the launcher as `vdsh`. Use `vdsh` in place of the leading `dsh` in these examples. Launcher help and plugin diagnostics use the installed command name. Profile paths and `--dsh-version` stay the same.
+
 | Command | Purpose |
 |---|---|
 | `dsh <name>` / `dsh --profile <name>` | Boot the named profile under `$DSH_HOME/profiles/<name>`. |

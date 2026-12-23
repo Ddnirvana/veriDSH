@@ -34,6 +34,8 @@ describe('desktop locale dictionaries', () => {
 
   it.each(SHIPPED_LOCALE_IDS)('resolves every shipped language %s without fallback', (id) => {
     expect(resolveDesktopLocale(id).messages).toMatchObject({ welcomeBrand: 'veriDSH', aboutProduct: 'veriDSH' })
+    expect(resolveDesktopLocale(id).messages.cliCommandTitle).toContain('vdsh')
+    expect(resolveDesktopLocale(id).messages.cliCommandMoveImage).toContain('~/.local/bin/vdsh')
     expect(resolveDesktopLocale(id).id).toBe(id === 'zh' ? 'zh-CN' : id)
     expect(resolveDesktopStartupLocale(null, [id]).id).toBe(id === 'zh' ? 'zh-CN' : id)
   })
