@@ -173,5 +173,6 @@ export async function runDesktopUploadCommand(args: string[]): Promise<void> {
 }
 
 if (process.argv[1] !== undefined && import.meta.filename === resolve(process.argv[1])) {
-  void runDesktopUploadCommand(process.argv.slice(2))
+  process.stderr.write('veriDSH distributes Desktop through GitHub Releases. COS uploads and cache purges are disabled.\n')
+  process.exitCode = 1
 }
