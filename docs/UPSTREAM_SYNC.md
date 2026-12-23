@@ -21,6 +21,8 @@ pnpm vh:smoke
 
 Use `pnpm vh:pack-release` after a clean build to create a platform archive and checksum in `dist/`. The package step checks the staged runtime before creating the archive. Publish only the checked files. Never add an SDK checkout, source maps or build directories to an archive.
 
+Before publishing the draft, use `veriDSH-<tag>-SHA256SUMS.txt` to verify the CLI archives, Desktop files, standalone Wasm kernel and kernel manifest for that tag.
+
 ## Integrate an upstream revision
 
 Start in a clean fork checkout. Add the fetch remote once. Set `REF` to the selected release ref (for example, `refs/tags/dsh-v0.3.0-rc.4`) or `refs/heads/master` for a source-only update.

@@ -92,5 +92,17 @@ it('creates drafts only on verified tag pushes after both reusable workflows suc
   const script = publish.steps.at(-1)!.run!
   expect(script).toContain('gh release create "$tag" --verify-tag --draft')
   expect(script).toContain("jq -e '.isDraft'")
-  expect(script).toContain('gh release upload "$tag" "${files[@]}" SHA256SUMS')
+  expect(script).toContain('gh release upload "$tag" "${files[@]}" "$checksums"')
+})
+
+it('includes the Wasm kernel and manifest in the release checksums and leaves source archives to GitHub', () => {
+  const { steps } = release.jobs.release!
+  expect(steps[0]).toMatchObject({ uses: 'actions/checkout@v4', with: { 'persist-credentials': false } })
+  const script = steps.at(-1)!.run!
+  for (const name of ['vh_dsh_wasm-$tag.wasm', 'wasm-manifest-$tag.json', 'veriDSH-$tag-SHA256SUMS.txt']) {
+    expect(script).toContain(name)
+  }
+  expect(script).not.toContain('-src.tar.gz')
+  expect(script).toContain('files+=("$wasm" "$manifest")')
+  expect(script).toContain('sha256sum "${files[@]}" > "$checksums"')
 })
