@@ -1,3 +1,4 @@
+import './fixtures/upstream-desktop.ts'
 import { createRequire } from 'node:module'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -76,7 +77,7 @@ describe('Windows update publisher', () => {
   })
 
   it.each([true, false])('supplies publisher metadata with explicit Windows target = %s', async (explicitTarget) => {
-    const { createElectronBuilderConfig } = await import('../electron-builder.config.mjs')
+    const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
     await withCertificate({ CN: 'Publisher', O: 'Company', C: 'CN' }, async (file, signTool) => {
       const config = createElectronBuilderConfig({
         DSH_DESKTOP_APP_ID: 'com.example.publisher-test',

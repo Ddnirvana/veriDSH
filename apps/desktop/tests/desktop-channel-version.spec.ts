@@ -1,3 +1,4 @@
+import './fixtures/upstream-desktop.ts'
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { desktopCiVersion } from '../scripts/desktop-ci-version.mjs'

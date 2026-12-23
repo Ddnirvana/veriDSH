@@ -3,10 +3,17 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
-import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
-import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+
+// The Desktop runtime lives inside app.asar. Portable archives run this check from bin/.
+const runtime = process.argv[2]
+const requireRuntime = createRequire(runtime ? join(runtime, 'package.json') : import.meta.url)
+const load = name => import(pathToFileURL(requireRuntime.resolve(name)).href)
+const { Context } = await load('@deepseek-ai/cordis')
+const { SESSION_FORMAT_VERSION } = await load('@deepseek-ai/dsh-session')
+const { SessionAlreadyOwnedError } = await load('@deepseek-ai/dsh-session-persistence')
+const jsonl = await load('@deepseek-ai/dsh-session-persistence-jsonl')
 
 async function checkSessionLock() {
   const root = await mkdtemp(join(tmpdir(), 'vdsh-lock-'))

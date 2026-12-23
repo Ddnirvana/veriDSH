@@ -11,6 +11,7 @@ import type { WelcomeOperations } from '../src/welcome-api.ts'
 import { DESKTOP_IPC } from '../src/ipc.ts'
 
 const state = vi.hoisted(() => ({
+  checkUpdates: vi.fn(),
   setName: vi.fn(),
   setAppUserModelId: vi.fn(),
   appListeners: new Map<string, (...args: unknown[]) => void>(),
@@ -169,7 +170,7 @@ vi.mock('../src/update-dialog.ts', () => ({ DesktopUpdateDialog: class {
 } }))
 vi.mock('../src/update-coordinator.ts', () => ({ DesktopUpdateCoordinator: class {
   state = { phase: 'idle' }
-  check = vi.fn(async () => this.state)
+  check = state.checkUpdates
   dispose = vi.fn()
 } }))
 vi.mock('../src/welcome-window.ts', () => ({
@@ -210,7 +211,7 @@ it.each([['darwin', false], ['linux', false], ['win32', true]] as const)('starts
   vi.stubEnv('DSH_DESKTOP_PRIMARY_RUNTIME_DIR', '/runtime/primary-runtime')
   vi.stubEnv('DSH_DESKTOP_HOST_INSPECT_PORT', undefined)
   vi.stubEnv('DSH_DESKTOP_OPEN_DEVTOOLS', '0')
-  vi.stubEnv('DSH_DESKTOP_MANDATORY_UPDATE_CONFIG', undefined)
+  vi.stubEnv('DSH_DESKTOP_MANDATORY_UPDATE_CONFIG', 'invalid upstream policy')
   vi.stubEnv('DSH_DESKTOP_APP_ID', 'com.deepseek.harness')
   vi.stubEnv('DSH_DESKTOP_UPDATE_JOURNAL_DIR', undefined)
   const reading = Promise.withResolvers<undefined>()
@@ -241,6 +242,7 @@ it.each([['darwin', false], ['linux', false], ['win32', true]] as const)('starts
   expect(state.startHost).toHaveBeenCalledOnce()
   expect(state.setName).toHaveBeenCalledExactlyOnceWith('veriDSH')
   if (platform === 'win32') expect(state.setAppUserModelId).toHaveBeenCalledExactlyOnceWith('com.vharness.veridsh')
+  expect(state.checkUpdates).not.toHaveBeenCalled()
   expect(state.loadWorkspace).toHaveBeenCalledExactlyOnceWith('dsh-app://app/')
   expect(state.showWorkspace).not.toHaveBeenCalled()
   state.loadWorkspace.mockClear()

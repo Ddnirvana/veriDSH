@@ -238,6 +238,23 @@ describe('desktop external plugin profile', () => {
     expect(plugins(next)).toEqual([{ name: 'plugin', version: '1.0.0', enabled: true }])
   })
 
+  it('retains plugin deactivation when compatible Desktop versions alternate on one home', async () => {
+    const { root, manager } = setup()
+    await manager.applyRelease()
+    seedPlugin(manager)
+    const dsh = join(root, 'second-installation')
+    runtimeFixture(dsh, '1.1.0')
+    const next = new DesktopProjectManager(resolveDesktopPaths(join(root, '.dsh')), { dsh })
+    await next.applyRelease()
+    expect(plugins(next)).toEqual([{ name: 'plugin', version: '1.0.0', enabled: true }])
+    await next.disableAllPlugins()
+    for (const installation of [manager, next]) {
+      await installation.applyRelease()
+      expect(plugins(installation)).toEqual([{ name: 'plugin', version: '1.0.0', enabled: false }])
+      expect(existsSync(installation.paths.lock)).toBe(false)
+    }
+  })
+
   it('allows peer version mismatches to reach Host startup and remain available for recovery', async () => {
     const { root, manager } = setup()
     await manager.applyRelease()

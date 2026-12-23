@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url'
 import { expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({ root: '', directory: '' }))
-vi.mock('../scripts/desktop-package-environment.mjs', () => ({
-  loadDesktopPackageEnvironment: () => ({ DSH_DESKTOP_WINDOWS_TOKEN_PIN: 'credential-sentinel' }),
+vi.mock('../scripts/desktop-package-environment.mjs', async importOriginal => ({
+  ...await importOriginal<typeof import('../scripts/desktop-package-environment.mjs')>(),
+  loadDesktopPackageEnvironment: () => ({ DSH_DESKTOP_APP_ID: 'com.vharness.veridsh', CSC_KEY_PASSWORD: 'credential-sentinel' }),
+  localUnsignedPackageEnvironment: () => ({ DSH_DESKTOP_APP_ID: 'com.vharness.veridsh', DSH_DESKTOP_WINDOWS_TOKEN_PIN: 'credential-sentinel' }),
   validateDesktopPackageEnvironment: () => {},
 }))
 vi.mock('../scripts/macos-signing-keychain.mjs', () => ({
@@ -14,16 +16,12 @@ vi.mock('../scripts/macos-signing-keychain.mjs', () => ({
 }))
 // This test fakes the host platform, so the real probes would report the absent Windows compilers rather than the failure under test.
 vi.mock('../scripts/desktop-toolchain-preflight.ts', () => ({ requireDesktopToolchain: async () => {} }))
-vi.mock('node:fs', async importOriginal => ({
-  ...await importOriginal<typeof import('node:fs')>(),
-  rmSync: () => { throw new AggregateError([new Error('credential-sentinel')], 'restore:mac-proxy recovery required') },
-}))
 vi.mock('../scripts/packaging-run.mjs', async (importOriginal) => {
   const original = await importOriginal<typeof import('../scripts/packaging-run.mjs')>()
   return { ...original, createPackagingRun: (...args: Parameters<typeof original.createPackagingRun>) => {
     const run = original.createPackagingRun(state.root, args[1], args[2])
     state.directory = run.directory
-    return run
+    return { ...run, run: async () => { throw new AggregateError([new Error('credential-sentinel')], 'restore:mac-proxy recovery required') } }
   } }
 })
 
@@ -38,8 +36,9 @@ it.each(['win32', 'darwin'] as const)('records and prints redacted parent failur
   const savedDirectory = process.env.DSH_DESKTOP_PACKAGING_RUN_DIR
   try {
     Object.defineProperty(process, 'platform', { ...savedPlatform, value: platform })
-    Object.defineProperty(process, 'arch', { ...savedArch, value: 'x64' })
-    process.argv = [process.execPath, fileURLToPath(new URL('../scripts/package-target.ts', import.meta.url)), platform === 'win32' ? 'win-x64' : 'mac-x64']
+    Object.defineProperty(process, 'arch', { ...savedArch, value: platform === 'win32' ? 'x64' : 'arm64' })
+    process.argv = [process.execPath, fileURLToPath(new URL('../scripts/package-target.ts', import.meta.url)),
+      ...platform === 'win32' ? ['win-x64', '--unsigned'] : ['mac-arm64']]
     vi.resetModules()
     await import('../scripts/package-target.ts')
     expect(process.exitCode).toBe(1)

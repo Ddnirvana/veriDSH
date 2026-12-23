@@ -1,6 +1,7 @@
 import type { RequestOptions } from 'node:http'
 import type { AppUpdater } from 'electron-updater'
 import type { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js'
+import type { GenericProvider } from 'electron-updater/out/providers/GenericProvider.js'
 import { describe, expect, it, vi } from 'vitest'
 import {
   buildDesktopFeedHeaders,
@@ -56,6 +57,34 @@ describe('desktop feed metadata headers', () => {
     expect(resolveDesktopFeedPlatform('linux')).toBe('desktop-linux')
     expect(() => resolveDesktopFeedPlatform('freebsd')).toThrow(/unsupported feed platform/u)
     expect(() => resolveDesktopFeedArch('ia32')).toThrow(/unsupported feed architecture ia32/u)
+  })
+
+  it('checks the public stable release without client identifiers and resolves its ZIP', async () => {
+    const url = 'https://github.com/vharness/veriDSH/releases/latest/download/'
+    const archive = 'veriDSH-0.3.1-mac-arm64.zip'
+    const request = vi.fn(async (_options: RequestOptions) =>
+      `version: 0.3.1\nfiles:\n  - url: ${archive}\n    sha512: ZmFrZQ==\n    size: 4\n`)
+    const updater = {
+      channel: 'nightly',
+      isAddNoCacheQuery: true,
+      app: { whenReady: async () => {} },
+      clientPromise: null as Promise<GenericProvider> | null,
+      configOnDisk: { value: Promise.resolve({ provider: 'generic', url, channel: 'stable' }) },
+      createProviderRuntimeOptions: () => ({ platform: 'darwin', executor: { request } }),
+      async getUpdateInfoAndProvider() {
+        const provider = await this.clientPromise
+        if (provider === null) throw new Error('missing provider')
+        provider.setRequestHeaders({ 'x-user-staging-id': 'device-uuid-1' })
+        return { info: await provider.getLatestVersion(), provider }
+      },
+    }
+    installDesktopUpdateProvider(updater as object as AppUpdater, () => { throw new Error('unexpected metadata read') })
+    const { info, provider } = await updater.getUpdateInfoAndProvider()
+    const options = request.mock.calls[0]![0]
+    expect(options.hostname).toBe('github.com')
+    expect(options.path?.split('?')[0]).toBe('/vharness/veriDSH/releases/latest/download/stable-mac.yml')
+    expect(options.headers ?? {}).toEqual({})
+    expect(provider.resolveFiles(info)[0]?.url.href).toBe(url + archive)
   })
 
   it('attaches live feed headers on metadata requests without reading disk config eagerly', async () => {

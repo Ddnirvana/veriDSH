@@ -1,3 +1,4 @@
+import './fixtures/upstream-desktop.ts'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { readInstallerLocales } from '../scripts/installer-locales.mjs'
@@ -81,7 +82,7 @@ describe('installer preparation preserves application dependencies', () => {
     }
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
     try {
-      const { createElectronBuilderConfig } = await import('../electron-builder.config.mjs')
+      const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
       const config = createElectronBuilderConfig(env, platform, 'x64')
       expect(config).not.toHaveProperty('toolsets')
       const metadataPackager = new Packager({ projectDir: tmpdir() })
