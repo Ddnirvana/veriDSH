@@ -10,6 +10,7 @@ jobs:
 
   desktop:
     uses: ./.github/workflows/veridsh-desktop.yml
+    secrets: inherit
     with:
       sign_macos: true
 

@@ -120,5 +120,6 @@ jobs:
       startsWith(github.ref, 'refs/heads/integrate/veridsh-rc') ||
       (github.event_name == 'workflow_dispatch' && (inputs.desktop || inputs.sign_macos || github.ref_type == 'tag'))
     uses: ./.github/workflows/veridsh-desktop.yml
+    secrets: inherit
     with:
       sign_macos: ${{ inputs.sign_macos || false }}

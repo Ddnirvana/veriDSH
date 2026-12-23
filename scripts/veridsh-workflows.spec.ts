@@ -33,6 +33,7 @@ it('keeps branch and manual builds separate from tag-triggered Desktop builds', 
   } })
   expect(ci.jobs.desktop).toEqual({
     uses: './.github/workflows/veridsh-desktop.yml',
+    secrets: 'inherit',
     if: "startsWith(github.ref, 'refs/heads/integrate/veridsh-rc') || " +
       "(github.event_name == 'workflow_dispatch' && (inputs.desktop || inputs.sign_macos || github.ref_type == 'tag'))",
     with: { sign_macos: '${{ inputs.sign_macos || false }}' },
@@ -80,7 +81,11 @@ it('creates drafts only on verified tag pushes after both reusable workflows suc
   expect(release.on).toEqual({ push: { tags: ['v*-verified*'] } })
   for (const file of [ci, desktop, release]) expect(file.permissions).toEqual({ contents: 'read' })
   expect(release.jobs.ci).toEqual({ uses: './.github/workflows/veridsh-ci.yml' })
-  expect(release.jobs.desktop).toEqual({ uses: './.github/workflows/veridsh-desktop.yml', with: { sign_macos: true } })
+  expect(release.jobs.desktop).toEqual({
+    uses: './.github/workflows/veridsh-desktop.yml',
+    secrets: 'inherit',
+    with: { sign_macos: true },
+  })
   const publish = release.jobs.release!
   expect(publish).toMatchObject({ needs: ['ci', 'desktop'], permissions: { contents: 'write' } })
   expect(publish).not.toHaveProperty('if')
