@@ -76,6 +76,10 @@ import { DesktopTray } from './tray.ts'
 import { DesktopBackgroundNotice } from './background-notice.ts'
 import { desktopBrand } from './brand.ts'
 
+const openScheme = desktopBrand.scheme
+app.setName(desktopBrand.product)
+if (process.platform === 'win32') app.setAppUserModelId(desktopBrand.appId)
+
 let appImageWork = Promise.resolve()
 let canMoveImage = (): boolean => true
 
@@ -1693,7 +1697,7 @@ async function main(): Promise<void> {
       console.warn('Could not register the Linux AppImage desktop entry. Check desktop-file-utils (update-desktop-database) and XDG data directory permissions.', error)
     })
     await appImageWork
-  } else if (app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1') app.setAsDefaultProtocolClient('dsh')
+  } else if (app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1') app.setAsDefaultProtocolClient(openScheme)
 
   focusPrimaryWindow = (secondLaunch = false) => {
     if (quitting) return
@@ -1724,7 +1728,7 @@ async function main(): Promise<void> {
 
   app.on('open-url', (event, url) => {
     event.preventDefault()
-    if (url === 'dsh://open' || url === 'dsh://open/') focusPrimaryWindow()
+    if (url === `${openScheme}://open` || url === `${openScheme}://open/`) focusPrimaryWindow()
   })
 
   app.on('activate', (_event, hasVisibleWindows) => {

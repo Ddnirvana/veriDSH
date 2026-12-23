@@ -5,7 +5,10 @@ export interface DesktopElectronBuilderConfig {
   readonly appId: string
   readonly copyright: string
   readonly artifactName: string
-  readonly protocols: readonly [{ readonly name: 'DeepSeek Harness'; readonly schemes: readonly ['dsh'] }]
+  readonly protocols: readonly [
+    { readonly name: 'DeepSeek Harness'; readonly schemes: readonly ['dsh'] }
+    | { readonly name: 'veriDSH'; readonly schemes: readonly ['veridsh'] }
+  ]
   readonly directories: {
     readonly output: string
   }
