@@ -1,8 +1,10 @@
 # Maintaining veriDSH
 
+English | [中文](UPSTREAM_SYNC.zh.md)
+
 ## Branches and compatibility
 
-The [veriDSH fork](https://github.com/vharness/veriDSH) maintains the verified edition on `veriDSH`. For regression comparisons against this source tree, use [DeepSeek Harness at `9e7a0955`](https://github.com/deepseek-ai/deepseek-harness/commit/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b), 258 commits beyond [RC.4](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3). The published RC.4 binaries still use the release tag.
+The [veriDSH fork](https://github.com/vharness/veriDSH) maintains the verified edition on `veriDSH`. For regression comparisons against this source tree, use the merge commit of [DeepSeek Harness PR #10732](https://github.com/deepseek-ai/deepseek-harness/pull/10732), 258 commits beyond [RC.4](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.4). The published RC.4 binaries still use the release tag.
 
 ## Check the distribution
 
@@ -34,7 +36,9 @@ git diff --stat HEAD...FETCH_HEAD
 git merge --no-ff FETCH_HEAD
 ```
 
-Check each [integration boundary](sedsh/ARCHITECTURE.md) and regenerate affected catalogs. Run the build and checks above, then `pnpm test`. Compare failed files with the exact fetched commit and [documented policy differences](SECURITY_DIFFERENCES.md) before advancing the branch.
+For [Desktop](../apps/desktop/README.md#package), check the veriDSH identity, installer numbering and shared profile. Confirm that the upstream packaging, publication and rollout jobs still skip this repository. The veriDSH workflow runs focused plugin and Session migration tests on pull requests. It reserves installer builds for release candidate branches, release tags and selected manual runs.
+
+Check each integration point in `docs/sedsh/ARCHITECTURE.md` and regenerate affected catalogs. Run the build and checks above, then `pnpm test`. Compare failed cases with the exact fetched commit and the documented policy differences in `docs/SECURITY_DIFFERENCES.md` before advancing the branch.
 
 ## Runtime updates
 

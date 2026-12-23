@@ -1,11 +1,20 @@
-name: veriDSH
+name: veriDSH CI
 on:
+  workflow_call:
   push:
     branches: [veriDSH, 'integrate/veridsh-rc*']
   pull_request:
     branches: [veriDSH]
   workflow_dispatch:
     inputs:
+      desktop:
+        description: Also build unsigned veriDSH desktop installers
+        default: false
+        type: boolean
+      sign_macos:
+        description: Sign, notarize and verify the macOS installer and update on veriDSH
+        default: false
+        type: boolean
       apple_silicon:
         description: Build and test on macOS arm64 instead of Intel
         default: false
@@ -27,7 +36,7 @@ jobs:
       matrix:
         # Produce all three native archives from a single release candidate.
         os: >-
-          ${{ fromJSON(startsWith(github.ref, 'refs/heads/integrate/veridsh-rc')
+          ${{ fromJSON((startsWith(github.ref, 'refs/heads/integrate/veridsh-rc') || github.ref_type == 'tag')
             && '["ubuntu-24.04","macos-15-intel","macos-15"]'
             || inputs.apple_silicon && '["ubuntu-24.04","macos-15"]'
             || '["ubuntu-24.04","macos-15-intel"]') }}
@@ -61,7 +70,14 @@ jobs:
       # The seeded history round trips can exceed five seconds on shared macOS runners.
       - run: >-
           pnpm exec vitest run --maxWorkers=2 --testTimeout=30000 scripts/sedsh/spill.spec.ts
-          packages/client/ui-brand-veridsh/tests/ scripts/doc-standard.spec.ts scripts/verify-doc-ownership.spec.ts
+          packages/client/ui-brand-veridsh/tests/ apps/desktop/tests/veridsh.spec.ts scripts/desktop-package-forms.spec.ts
+          apps/desktop/tests/update-provider.spec.ts apps/desktop/tests/preload-app.spec.ts
+          apps/desktop/tests/package-target-stages.spec.ts scripts/veridsh-workflows.spec.ts
+          apps/desktop/tests/verify-macos-release.spec.ts apps/desktop/tests/macos-release-staging.spec.ts
+          apps/desktop/tests/desktop-build-version-discovery.spec.ts apps/desktop/tests/project-manager.spec.ts
+          packages/session/session-persistence-jsonl/tests/v3-restart-migration.spec.ts
+          packages/session/session-persistence-jsonl/tests/migration-refusal.spec.ts
+          scripts/doc-standard.spec.ts scripts/verify-doc-ownership.spec.ts
           packages/boot/plugin-manager/tests/manager.spec.ts
           packages/sdk/client/tests/launch.spec.ts
           packages/shell/tool-bash/tests/tools.spec.ts packages/client/ui-tool/tests/terminal-card.client.spec.tsx
@@ -98,3 +114,11 @@ jobs:
           if-no-files-found: error
       - if: inputs.upstream_suite
         run: pnpm test
+
+  desktop:
+    if: >-
+      startsWith(github.ref, 'refs/heads/integrate/veridsh-rc') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.desktop || inputs.sign_macos || github.ref_type == 'tag'))
+    uses: ./.github/workflows/veridsh-desktop.yml
+    with:
+      sign_macos: ${{ inputs.sign_macos || false }}
