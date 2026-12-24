@@ -22,7 +22,33 @@ beforeEach(() => {
   vi.stubGlobal('process', { ...process, isMainFrame: true })
   vi.stubGlobal('navigation', new EventTarget())
 })
-afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.resetModules() })
+afterEach(() => {
+  document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.resetModules()
+})
+
+function enableUpstreamUpdates(): void {
+  vi.stubGlobal('process', { ...process, argv: ['desktop', '--dsh-update-channels'] })
+}
+
+it('offers the GitHub update prompt without upstream channel controls', async () => {
+  vi.stubGlobal('process', { ...process, argv: ['desktop', '--dsh-update-stable'] })
+  vi.stubGlobal('location', new URL('dsh-app://app/'))
+  await import('../src/preload-app.ts')
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dshDesktop')?.[1] as DshDesktopProductApi
+  expect.assert(api.updates)
+  expect(api.updates).not.toHaveProperty('channels')
+  await api.updates.open()
+  expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith(DESKTOP_IPC.updatesOpen)
+})
+
+it('omits the update bridge and Windows overlay when the package has no feed', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' })
+  vi.stubGlobal('location', new URL('dsh-app://app/'))
+  await import('../src/preload-app.ts')
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dshDesktop')?.[1] as DshDesktopProductApi
+  expect(api.updates).toBeUndefined()
+  expect(installMandatoryUpdateOverlay).not.toHaveBeenCalled()
+})
 
 it('reads only native login API-key presence through the onboarding bridge', async () => {
   vi.stubGlobal('location', new URL('dsh-app://app/'))
@@ -56,9 +82,11 @@ it('routes original-file requests through the trusted application bridge', async
 })
 
 it('limits product documents to update status and a native confirmation action', async () => {
+  enableUpstreamUpdates()
   vi.stubGlobal('location', new URL('dsh-app://app/index.html'))
   await import('../src/preload-app.ts')
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dshDesktop')?.[1] as DshDesktopProductApi
+  expect.assert(api.updates)
   await api.updates.status()
   await api.updates.open()
   expect(electron.ipcRenderer.invoke.mock.calls).toEqual([[DESKTOP_IPC.updatesStatus], [DESKTOP_IPC.updatesOpen]])
@@ -174,6 +202,7 @@ it('moves welcome-entry focus to the document without changing keyboard tab orde
 })
 
 it.each(['win32', 'darwin'] as const)('installs the embedded mandatory UI only in the Windows app document (%s)', async (platform) => {
+  enableUpstreamUpdates()
   vi.stubGlobal('process', { ...process, platform })
   for (const url of ['dsh-app://app/', 'dsh-app://shell/mandatory-update.html', 'https://example.com/']) {
     vi.resetModules()
@@ -315,9 +344,12 @@ it.each(['dsh-app://app/?next', 'dsh-app://app/#part', 'https://example.com/'])(
 
 
 it('exposes channel choices and scoped subscriptions without exposing updater objects', async () => {
+  enableUpstreamUpdates()
   vi.stubGlobal('location', new URL('dsh-app://app/index.html'))
   await import('../src/preload-app.ts')
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dshDesktop')?.[1] as DshDesktopProductApi
+  expect.assert(api.updates)
+  expect.assert(api.updates.channels)
   await api.updates.channels.get()
   await api.updates.channels.set('stable')
   expect(electron.ipcRenderer.invoke.mock.calls).toEqual([[DESKTOP_IPC.updatesChannelGet], [DESKTOP_IPC.updatesChannelSet, 'stable']])
@@ -334,9 +366,12 @@ it('exposes channel choices and scoped subscriptions without exposing updater ob
 
 
 it('exposes nightly confirmation separately from public channel selection', async () => {
+  enableUpstreamUpdates()
   vi.stubGlobal('location', new URL('dsh-app://app/'))
   await import('../src/preload-app.ts')
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dshDesktop')?.[1] as DshDesktopProductApi
+  expect.assert(api.updates)
+  expect.assert(api.updates.channels)
   await api.updates.channels.set('develop')
   await api.updates.channels.unlockNightly()
   expect(electron.ipcRenderer.invoke.mock.calls).toEqual([

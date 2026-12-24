@@ -1,0 +1,137 @@
+name: veriDSH Desktop
+on:
+  workflow_call:
+    inputs:
+      sign_macos:
+        required: true
+        type: boolean
+permissions:
+  contents: read
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
+  DSH_TELEMETRY_DISABLED: '1'
+jobs:
+  macos:
+    runs-on: macos-15
+    environment: ${{ inputs.sign_macos && 'macos-signing' || 'desktop-unsigned' }}
+    steps:
+      - name: Restrict signing to release tags and manual builds on veriDSH
+        if: >-
+          inputs.sign_macos &&
+          !((github.event_name == 'push' && github.ref_type == 'tag') ||
+            (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/veriDSH'))
+        run: exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - if: ${{ !inputs.sign_macos }}
+        run: pnpm run package:desktop --unsigned
+      - name: Prepare Developer ID and App Store Connect credentials
+        if: inputs.sign_macos
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          DSH_DESKTOP_MACOS_SIGNING_IDENTITY: ${{ vars.DSH_DESKTOP_MACOS_SIGNING_IDENTITY }}
+          DSH_DESKTOP_MACOS_TEAM_ID: ${{ vars.DSH_DESKTOP_MACOS_TEAM_ID }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { parseEnv } from 'node:util'
+          import { desktopBrand } from './apps/desktop/src/brand.ts'
+          const required = name => {
+            const value = process.env[name]
+            if (!value) throw new Error('Missing macos-signing setting ' + name)
+            return value
+          }
+          const settings = {
+            DSH_DESKTOP_APP_ID: desktopBrand.appId,
+            DSH_DESKTOP_MACOS_SIGNING_IDENTITY: required('DSH_DESKTOP_MACOS_SIGNING_IDENTITY'),
+            DSH_DESKTOP_MACOS_TEAM_ID: required('DSH_DESKTOP_MACOS_TEAM_ID'),
+            CSC_LINK: join(required('RUNNER_TEMP'), 'veridsh.p12'),
+            CSC_KEY_PASSWORD: required('MACOS_CERTIFICATE_PASSWORD'),
+            APPLE_API_KEY: join(required('RUNNER_TEMP'), 'veridsh.p8'),
+            APPLE_API_KEY_ID: required('APPLE_API_KEY_ID'),
+            APPLE_API_ISSUER: required('APPLE_API_ISSUER'),
+          }
+          const dotenv = Object.entries(settings).map(([key, value]) => {
+            const quote = ["'", '"', '`'].find(q => !value.includes(q))
+            if (!quote || /[\r\n]/.test(value)) throw new Error('Unsupported dotenv value for ' + key)
+            return key + '=' + quote + value + quote + '\n'
+          }).join('')
+          const parsed = parseEnv(dotenv)
+          if (Object.keys(settings).some(key => parsed[key] !== settings[key])) throw new Error('Invalid signing settings')
+          const privateFile = { mode: 0o600, flag: 'wx' }
+          const key = Buffer.from(required('APPLE_API_KEY_BASE64'), 'base64')
+          writeFileSync(settings.CSC_LINK, Buffer.from(required('MACOS_CERTIFICATE_BASE64'), 'base64'), privateFile)
+          writeFileSync(settings.APPLE_API_KEY, key, privateFile)
+          writeFileSync('apps/desktop/.env.macos', dotenv, privateFile)
+          NODE
+      - name: Sign, notarize and staple the application and disk image
+        if: inputs.sign_macos
+        run: pnpm run package:desktop:mac:arm64
+      - name: Remove temporary signing files
+        if: always() && inputs.sign_macos
+        run: rm -f "$RUNNER_TEMP/veridsh.p12" "$RUNNER_TEMP/veridsh.p8" apps/desktop/.env.macos
+      - uses: actions/upload-artifact@v4
+        env:
+          OUTPUT: ${{ inputs.sign_macos && 'artifacts' || 'unsigned-artifacts' }}
+        with:
+          name: veriDSH-desktop-mac-arm64
+          path: |
+            apps/desktop/.desktop-build/targets/mac-arm64/${{ env.OUTPUT }}/veriDSH-*-mac-arm64*.dmg
+            apps/desktop/.desktop-build/targets/mac-arm64/${{ env.OUTPUT }}/veriDSH-*-mac-arm64.zip
+            apps/desktop/.desktop-build/targets/mac-arm64/${{ env.OUTPUT }}/veriDSH-*-mac-arm64.zip.blockmap
+            apps/desktop/.desktop-build/targets/mac-arm64/${{ env.OUTPUT }}/stable-mac.yml
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+
+  verify-macos:
+    needs: macos
+    if: inputs.sign_macos
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: veriDSH-desktop-mac-arm64
+          path: dist
+      - name: Verify the installer and update without signing credentials
+        run: node apps/desktop/scripts/verify-macos-release.mjs dist
+
+  windows:
+    runs-on: windows-2025
+    environment: desktop-unsigned
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run package:desktop --unsigned
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veriDSH-desktop-win-x64
+          path: apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/veriDSH-*-win-x64-unsigned.exe
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0

@@ -1,0 +1,63 @@
+name: veriDSH release
+on:
+  push:
+    tags: ['v*-verified*']
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: ./.github/workflows/veridsh-ci.yml
+
+  desktop:
+    uses: ./.github/workflows/veridsh-desktop.yml
+    secrets: inherit
+    with:
+      sign_macos: true
+
+  release:
+    needs: [ci, desktop]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: veriDSH-*
+          merge-multiple: true
+          path: dist
+      - name: Assemble a draft GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          sha256sum --check veriDSH-*.tar.gz.sha256
+          for target in linux-x64 darwin-x64 darwin-arm64; do
+            mv "veriDSH-$target.tar.gz" "veriDSH-$tag-$target.tar.gz"
+          done
+          shopt -s failglob
+          files=(veriDSH-*.tar.gz veriDSH-*-mac-arm64.dmg veriDSH-*-win-x64-unsigned.exe
+            veriDSH-*-mac-arm64.zip veriDSH-*-mac-arm64.zip.blockmap stable-mac.yml)
+          test "${#files[@]}" -eq 8
+
+          sdk="$GITHUB_WORKSPACE/vendor/vharness-dist/sdk/dsh"
+          wasm="vh_dsh_wasm-$tag.wasm"
+          manifest="wasm-manifest-$tag.json"
+          cp "$sdk/vh_dsh_wasm.wasm" "$wasm"
+          cp "$sdk/wasm-manifest.json" "$manifest"
+          jq -er --arg file "$wasm" '.sha256 + "  " + $file' "$manifest" | sha256sum --check -
+          files+=("$wasm" "$manifest")
+          checksums="veriDSH-$tag-SHA256SUMS.txt"
+          sha256sum "${files[@]}" > "$checksums"
+          if gh release view "$tag" --json isDraft > release.json; then
+            jq -e '.isDraft' release.json
+          else
+            gh release create "$tag" --verify-tag --draft --title "veriDSH $tag" --generate-notes
+          fi
+          gh release upload "$tag" "${files[@]}" "$checksums" --clobber

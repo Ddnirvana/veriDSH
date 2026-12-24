@@ -14,6 +14,8 @@ import { createDesktopBrowserBridge } from './preload-browser.ts'
 import type { FileDragHandle } from '@deepseek-ai/dsh-util-file-drag'
 import { createSharedTextureClientExport } from './shared-texture/preload.ts'
 
+const selectableChannels = process.argv.includes('--dsh-update-channels')
+
 function createProductApi(): DshDesktopProductApi {
   return {
     protocolVersion: 1,
@@ -67,8 +69,8 @@ function createProductApi(): DshDesktopProductApi {
       },
     },
     textures: createSharedTextureClientExport(ipcRenderer),
-    updates: {
-      channels: {
+    updates: selectableChannels || process.argv.includes('--dsh-update-stable') ? {
+      ...selectableChannels ? { channels: {
         get: () => ipcRenderer.invoke(DESKTOP_IPC.updatesChannelGet) as Promise<DesktopChannelState>,
         set: channel => ipcRenderer.invoke(DESKTOP_IPC.updatesChannelSet, channel) as Promise<DesktopChannelChangeResult>,
         unlockNightly: () => ipcRenderer.invoke(DESKTOP_IPC.updatesChannelUnlock) as Promise<DesktopChannelChangeResult>,
@@ -77,7 +79,7 @@ function createProductApi(): DshDesktopProductApi {
           ipcRenderer.on(DESKTOP_IPC.updatesChannelChanged, handle)
           return () => { ipcRenderer.off(DESKTOP_IPC.updatesChannelChanged, handle) }
         },
-      },
+      } } : {},
       status: () => ipcRenderer.invoke(DESKTOP_IPC.updatesStatus) as Promise<DesktopUpdatePresentation>,
       open: () => ipcRenderer.invoke(DESKTOP_IPC.updatesOpen) as Promise<void>,
       subscribe(listener) {
@@ -85,7 +87,7 @@ function createProductApi(): DshDesktopProductApi {
         ipcRenderer.on(DESKTOP_IPC.updatesPresentation, handle)
         return () => { ipcRenderer.off(DESKTOP_IPC.updatesPresentation, handle) }
       },
-    },
+    } : undefined,
   }
 }
 
@@ -107,7 +109,7 @@ if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {
     else body.setAttribute('tabindex', previous)
   })
   installWorkspaceCaption()
-  if (process.platform === 'win32') installMandatoryUpdateOverlay()
+  if (selectableChannels && process.platform === 'win32') installMandatoryUpdateOverlay()
   contextBridge.exposeInMainWorld('__DSH_DIRECTORY_PICKER__', {
     pick: () => ipcRenderer.invoke(DESKTOP_IPC.directoryPick) as Promise<string | null>,
   })

@@ -1,3 +1,4 @@
+import './fixtures/upstream-desktop.ts'
 import type { Stats } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'

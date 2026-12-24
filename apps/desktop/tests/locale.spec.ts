@@ -12,17 +12,17 @@ describe('desktop locale dictionaries', () => {
   it('ships baseline and Japanese keys and falls back for unsupported languages', () => {
     expect(Object.keys(zh)).toEqual(Object.keys(en))
     expect(Object.keys(ja)).toEqual(Object.keys(en))
-    expect(resolveDesktopLocale('JA-jp')).toEqual({ id: 'ja', messages: ja })
-    expect(resolveDesktopLocale('zh-Hans-CN').messages).toEqual(zh)
-    expect(resolveDesktopLocale('en-US').messages).toEqual(en)
-    expect(resolveDesktopLocale('it-IT').messages).toEqual(en)
+    expect(resolveDesktopLocale('JA-jp')).toMatchObject({ id: 'ja', messages: { welcomeSignIn: ja.welcomeSignIn } })
+    expect(resolveDesktopLocale('zh-Hans-CN').messages.welcomeSignIn).toBe(zh.welcomeSignIn)
+    expect(resolveDesktopLocale('en-US').messages.welcomeSignIn).toBe(en.welcomeSignIn)
+    expect(resolveDesktopLocale('it-IT')).toEqual(resolveDesktopLocale('en'))
   })
 
   it.each([
     ['es', 'es-MX', es], ['fr', 'fr-CA', fr], ['de', 'de-DE', de],
     ['ru', 'ru-RU', ru], ['pt', 'pt-BR', pt],
   ] as const)('resolves %s, preserves placeholders, and honors saved preferences', (id, tag, messages) => {
-    expect(resolveDesktopLocale(tag.toUpperCase())).toEqual({ id, messages })
+    expect(resolveDesktopLocale(tag.toUpperCase())).toMatchObject({ id, messages: { welcomeSignIn: messages.welcomeSignIn } })
     expect(resolveDesktopStartupLocale(id, ['zh-CN']).id).toBe(id)
     expect(resolveDesktopStartupLocale(null, ['it-IT', tag, 'en-US']).id).toBe(id)
     expect(Object.keys(messages)).toEqual(Object.keys(en))
@@ -33,6 +33,9 @@ describe('desktop locale dictionaries', () => {
   })
 
   it.each(SHIPPED_LOCALE_IDS)('resolves every shipped language %s without fallback', (id) => {
+    expect(resolveDesktopLocale(id).messages).toMatchObject({ welcomeBrand: 'veriDSH', aboutProduct: 'veriDSH' })
+    expect(resolveDesktopLocale(id).messages.cliCommandTitle).toContain('vdsh')
+    expect(resolveDesktopLocale(id).messages.cliCommandMoveImage).toContain('~/.local/bin/vdsh')
     expect(resolveDesktopLocale(id).id).toBe(id === 'zh' ? 'zh-CN' : id)
     expect(resolveDesktopStartupLocale(null, [id]).id).toBe(id === 'zh' ? 'zh-CN' : id)
   })

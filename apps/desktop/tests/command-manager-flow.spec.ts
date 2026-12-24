@@ -53,9 +53,9 @@ async function fixture(options: {
   await writeFile(join(worker, 'package.json'), '{"type":"module"}\n')
   const state = {
     registrationError: options.registrationError, fingerprint: 'a'.repeat(64), managed: options.managed ?? false, available: true, kind: options.managed ? 'symlink' : 'file',
-    destination: join(root, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'),
+    destination: join(root, process.platform === 'win32' ? 'vdsh.cmd' : 'vdsh'),
     directory: root, launcher: join(root, 'desktop-dsh'),
-    activeCommand: options.managed && !options.shadowed ? join(root, process.platform === 'win32' ? 'dsh.cmd' : 'dsh') : join(root, 'other-dsh'),
+    activeCommand: options.managed && !options.shadowed ? join(root, process.platform === 'win32' ? 'vdsh.cmd' : 'vdsh') : join(root, 'other-dsh'),
   }
   if (process.platform !== 'win32') {
     const shell = join(root, 'lookup-shell')

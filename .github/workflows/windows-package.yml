@@ -63,6 +63,7 @@ env:
 
 jobs:
   package:
+    if: github.repository == 'deepseek-harness/deepseek-harness'
     concurrency:
       group: ci4web-package
       queue: max

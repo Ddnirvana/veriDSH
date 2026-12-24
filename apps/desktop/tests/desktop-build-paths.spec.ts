@@ -81,7 +81,7 @@ describe('desktop build paths', () => {
     const paths = desktopTargetBuildPaths('linux-x64')
     expect(preparedElectronExecutable(paths.electron, 'linux')).toBe(join(paths.electron, 'electron'))
     const unpacked = join(paths.unsignedArtifacts, 'linux-unpacked')
-    expect(unpackedDesktopPaths(paths.unsignedArtifacts, 'linux-x64')).toEqual({
+    expect(unpackedDesktopPaths(paths.unsignedArtifacts, 'linux-x64', 'veriDSH')).toEqual({
       executable: join(unpacked, 'deepseek-harness'), resources: join(unpacked, 'resources'),
     })
   })

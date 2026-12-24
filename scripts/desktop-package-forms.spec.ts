@@ -3,6 +3,18 @@ import { resolve } from 'node:path'
 import yaml from 'js-yaml'
 import { expect, it } from 'vitest'
 
+it.each(['macos-package', 'macos-intel-package', 'windows-package', 'linux-package', 'desktop-publish', 'desktop-rollout'])(
+  'restricts every entry job of %s to the upstream repository', (name) => {
+    const source = readFileSync(resolve(import.meta.dirname, '../.github/workflows', name + '.yml'), 'utf8')
+    const { jobs } = yaml.load(source) as { jobs: Record<string, { needs?: string | string[]; if?: string }> }
+    const entries = Object.values(jobs).filter(job => job.needs === undefined)
+    expect(entries.length).toBeGreaterThan(0)
+    for (const job of entries) {
+      expect(job.if).toMatch(/^github\.repository == 'deepseek-harness\/deepseek-harness'(?: && !?inputs\.runner_check_only)?$/u)
+    }
+  },
+)
+
 it('presents common packaging fields in the same order with the same defaults', () => {
   const workflows = ['macos-package.yml', 'macos-intel-package.yml', 'windows-package.yml'].map(name =>
     yaml.load(readFileSync(resolve(import.meta.dirname, '../.github/workflows', name), 'utf8')) as {

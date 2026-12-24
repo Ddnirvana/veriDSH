@@ -4,6 +4,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { runCli } from '@deepseek-ai/dsh/lib/bin.js'
 import { runDesktopCli, runtimeArchivePath } from '../../desktop-host/src/cli.ts'
+import { desktopCommand } from '../src/brand.ts'
 
 vi.mock('@deepseek-ai/dsh/lib/bin.js', () => ({ runCli: vi.fn() }))
 
@@ -19,6 +20,7 @@ it.each(['system-bin', undefined])('dispatches with bundled pnpm when PATH is %s
   await runDesktopCli(support)
 
   expect(runCli).toHaveBeenCalledExactlyOnceWith({
+    commandName: desktopCommand,
     manageDesktopProfile: true,
     packageManager: {
       command: process.execPath,

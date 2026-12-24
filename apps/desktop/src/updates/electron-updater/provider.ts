@@ -6,6 +6,7 @@ import { GenericProvider } from 'electron-updater/out/providers/GenericProvider.
 import type { ProviderRuntimeOptions } from 'electron-updater/out/providers/Provider.js'
 import type { DesktopUpdateChannel } from '../../update-channel.ts'
 import type { DesktopUpdateConfigVersion } from '../../update-settings.ts'
+import { githubReleaseFeed } from '../github-release.ts'
 
 /** Nightly unlock eligibility: `default` before unlock, `explicit` afterward, regardless of selected channel. */
 export type DesktopChannelSource = 'default' | 'explicit'
@@ -82,6 +83,17 @@ export function buildDesktopFeedHeaders(
   }
 }
 
+/** Public releases have one channel and do not use staging IDs or client metadata. */
+class GitHubReleaseProvider extends GenericProvider {
+  protected override getCustomChannelName(): string {
+    return super.getCustomChannelName(githubReleaseFeed.channel)
+  }
+
+  override setRequestHeaders(): void {
+    super.setRequestHeaders(null)
+  }
+}
+
 /** Sends source-identification headers on `.yml` requests while leaving binary downloads header-clean. */
 export class DesktopUpdateProvider extends GenericProvider {
   /**
@@ -123,9 +135,12 @@ export function installDesktopUpdateProvider(
 ): void {
   // electron-updater declares clientPromise and runtime option construction private on AppUpdater.
   const owner = updater as object as DesktopProviderUpdater
-  const create = (configuration: DiskPublishConfiguration): DesktopUpdateProvider => {
+  const create = (configuration: DiskPublishConfiguration): GenericProvider => {
     if (configuration === null || configuration.provider !== 'generic' || !('url' in configuration)) {
       throw new Error(`desktop update: expected generic provider, got ${String(configuration?.provider)}`)
+    }
+    if (configuration.url === githubReleaseFeed.publicUrl) {
+      return new GitHubReleaseProvider(configuration, updater, owner.createProviderRuntimeOptions())
     }
     return new DesktopUpdateProvider(
       configuration,

@@ -12,7 +12,7 @@
   <a href="https://github.com/vharness/veriDSH/releases"><img alt="veriDSH Releases" src="https://img.shields.io/badge/download-releases-1462E8"></a>
   <a href="https://arxiv.org/abs/2612.20556"><img alt="arXiv 2612.20556" src="https://img.shields.io/badge/arXiv-2612.20556-B31B1B"></a>
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-244575"></a>
-  <a href="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/ci-and-release.yml/badge.svg?branch=veriDSH"></a>
+  <a href="https://github.com/vharness/veriDSH/actions/workflows/veridsh-ci.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/veridsh-ci.yml/badge.svg?branch=veriDSH"></a>
 </p>
 
 ## 为什么选择 veriDSH？

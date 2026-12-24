@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { linuxCommandOptions } from './linux-command.ts'
+import { desktopCommand } from './brand.ts'
 import { CommandInstallationError, inspectFileCommand, installFileCommand, removeFileCommand } from './command-installation.ts'
 
 const [operation, expected] = process.argv.slice(2)
@@ -22,7 +23,7 @@ try {
   if (process.platform === 'darwin' || process.platform === 'linux') {
     const options = process.platform === 'linux'
       ? await linuxCommandOptions(homedir(), process.env.APPIMAGE, process.env.XDG_DATA_HOME, operation)
-      : { destination: '/usr/local/bin/dsh', launcher: join(resources, 'runtime', 'cli', 'bin', 'dsh'),
+      : { destination: join('/usr/local/bin', desktopCommand), launcher: join(resources, 'runtime', 'cli', 'bin', desktopCommand),
         linkHelper: join(resources, 'runtime', 'cli', 'link-entry') }
     const state = operation === 'inspect' ? await inspectFileCommand(options)
       : operation === 'install' ? await installFileCommand(options, fingerprint) : await removeFileCommand(options, fingerprint)

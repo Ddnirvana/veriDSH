@@ -36,16 +36,16 @@ describe('desktop build version discovery', () => {
   })
 
   it('numbers a stable product version under the documented test prerelease', async () => {
-    const artifactsRoot = await artifactsWith([`deepseek-harness-${STABLE}-test.${DATE}.4-win-x64.exe`])
+    const artifactsRoot = await artifactsWith([`veriDSH-${STABLE}-test.${DATE}.4-win-x64.exe`])
     await expect(suggestDesktopBuildVersion({ productVersion: STABLE, target: 'win-x64', environment: {}, date: DATE, artifactsRoot }))
       .resolves.toBe(`${STABLE}-test.${DATE}.5`)
   })
 
   it('numbers after the highest local artifact for the same date', async () => {
     const artifactsRoot = await artifactsWith([
-      `deepseek-harness-${PRERELEASE}.${DATE}.1-win-x64.exe`,
-      `deepseek-harness-${PRERELEASE}.${DATE}.2-win-x64.exe`,
-      `deepseek-harness-${PRERELEASE}.${DATE}.10-win-x64.exe`,
+      `veriDSH-${PRERELEASE}.${DATE}.1-win-x64.exe`,
+      `veriDSH-${PRERELEASE}.${DATE}.2-win-x64.exe`,
+      `veriDSH-${PRERELEASE}.${DATE}.10-win-x64.exe`,
     ])
     await expect(suggestDesktopBuildVersion({ productVersion: PRERELEASE, target: 'win-x64', environment: {}, date: DATE, artifactsRoot }))
       .resolves.toBe(`${PRERELEASE}.${DATE}.11`)
@@ -53,9 +53,9 @@ describe('desktop build version discovery', () => {
 
   it('ignores artifacts from another date or product version', async () => {
     const artifactsRoot = await artifactsWith([
-      `deepseek-harness-${PRERELEASE}.20260920.7-win-x64.exe`,
-      `deepseek-harness-0.1.5-alpha.1.${DATE}.9-win-x64.exe`,
-      `deepseek-harness-${PRERELEASE}-win-x64.exe`,
+      `veriDSH-${PRERELEASE}.20260920.7-win-x64.exe`,
+      `veriDSH-0.1.5-alpha.1.${DATE}.9-win-x64.exe`,
+      `veriDSH-${PRERELEASE}-win-x64.exe`,
       'unrelated.exe',
     ])
     await expect(suggestDesktopBuildVersion({ productVersion: PRERELEASE, target: 'win-x64', environment: {}, date: DATE, artifactsRoot }))
@@ -64,8 +64,8 @@ describe('desktop build version discovery', () => {
 
   it('reads macOS artifact names too', async () => {
     const artifactsRoot = await artifactsWith([
-      `deepseek-harness-${PRERELEASE}.${DATE}.3-mac-arm64.dmg`,
-      `deepseek-harness-${PRERELEASE}.${DATE}.3-mac-arm64.zip`,
+      `veriDSH-${PRERELEASE}.${DATE}.3-mac-arm64.dmg`,
+      `veriDSH-${PRERELEASE}.${DATE}.3-mac-arm64.zip`,
     ])
     await expect(suggestDesktopBuildVersion({ productVersion: PRERELEASE, target: 'mac-arm64', environment: {}, date: DATE, artifactsRoot }))
       .resolves.toBe(`${PRERELEASE}.${DATE}.4`)
@@ -73,9 +73,9 @@ describe('desktop build version discovery', () => {
 
   it('numbers after existing unnotarized DMG and ZIP artifacts', async () => {
     const artifactsRoot = await artifactsWith([
-      `deepseek-harness-${PRERELEASE}.${DATE}.2-mac-arm64-unnotarized.dmg`,
-      `deepseek-harness-${PRERELEASE}.${DATE}.4-mac-arm64-unnotarized.zip`,
-      `deepseek-harness-${PRERELEASE}.${DATE}.9-mac-arm64-unnotarized.zip.blockmap`,
+      `veriDSH-${PRERELEASE}.${DATE}.2-mac-arm64-unnotarized.dmg`,
+      `veriDSH-${PRERELEASE}.${DATE}.4-mac-arm64-unnotarized.zip`,
+      `veriDSH-${PRERELEASE}.${DATE}.9-mac-arm64-unnotarized.zip.blockmap`,
     ])
     await expect(suggestDesktopBuildVersion({ productVersion: PRERELEASE, target: 'mac-arm64', environment: {}, date: DATE, artifactsRoot }))
       .resolves.toBe(`${PRERELEASE}.${DATE}.5`)
@@ -83,10 +83,24 @@ describe('desktop build version discovery', () => {
 
   it('counts unsigned Windows artifacts written under their own suffix', async () => {
     const artifactsRoot = await artifactsWith([
-      `deepseek-harness-${PRERELEASE}.${DATE}.2-win-x64-unsigned.exe`,
-      `deepseek-harness-${PRERELEASE}.${DATE}.5-win-x64-unsigned.exe.blockmap`,
+      `veriDSH-${PRERELEASE}.${DATE}.2-win-x64-unsigned.exe`,
+      `veriDSH-${PRERELEASE}.${DATE}.5-win-x64-unsigned.exe.blockmap`,
     ])
     await expect(suggestDesktopBuildVersion({ productVersion: PRERELEASE, target: 'win-x64', environment: {}, date: DATE, artifactsRoot }))
       .resolves.toBe(`${PRERELEASE}.${DATE}.3`)
+  })
+
+  it.each([
+    ['mac-arm64', 'dmg'], ['win-x64', 'exe'],
+  ] as const)('ignores upstream settings and artifacts for %s', async (target, extension) => {
+    const file = (prefix: string, index: number) => `${prefix}-${PRERELEASE}.${DATE}.${index}-${target}-unsigned.${extension}`
+    const artifactsRoot = await artifactsWith([
+      file('veriDSH', 3), file('deepseek-harness', 8), file('veriDSH', 9) + '.blockmap',
+    ])
+    const options = { productVersion: PRERELEASE, target, date: DATE, artifactsRoot }
+    await expect(suggestDesktopBuildVersion({ ...options, environment: { DSH_DESKTOP_APP_ID: 'com.vharness.veridsh' } }))
+      .resolves.toBe(`${PRERELEASE}.${DATE}.4`)
+    await expect(suggestDesktopBuildVersion({ ...options, environment: { DSH_DESKTOP_APP_ID: 'com.deepseek.harness' } }))
+      .resolves.toBe(`${PRERELEASE}.${DATE}.4`)
   })
 })

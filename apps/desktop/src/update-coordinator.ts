@@ -103,6 +103,9 @@ export class DesktopUpdateCoordinator {
     this.updater.on('error', this.onError)
   }
 
+  /** Whether this application contains an update feed. */
+  get hasFeed(): boolean { return this.enabled() }
+
   /** Latest observable state; complete download identity remains main-process-owned. */
   get state(): DesktopUpdateState { return this.current }
 

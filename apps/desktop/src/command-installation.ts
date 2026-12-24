@@ -7,6 +7,7 @@ import { access, link, lstat, mkdir, readFile, readlink, realpath, rename, stat,
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { desktopCommand } from './brand.ts'
 
 /**
  * macOS links destination to launcher, using linkHelper to preserve symlink identity.
@@ -55,7 +56,7 @@ function digest(value: unknown): string {
 }
 
 function receiptPath(options: FileCommandInstallation): string {
-  return join(dirname(options.destination), '.dsh-desktop-command.json')
+  return join(dirname(options.destination), `.${desktopCommand}-desktop-command.json`)
 }
 
 async function readEntry(path: string): Promise<Entry> {

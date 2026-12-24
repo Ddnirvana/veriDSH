@@ -1,3 +1,4 @@
+import './fixtures/upstream-desktop.ts'
 import { expect, it } from 'vitest'
 import { resolveDesktopPolicyEnvironment } from '../scripts/desktop-policy-environment.mjs'
 import { validateDesktopPackageEnvironment } from '../scripts/desktop-package-environment.mjs'

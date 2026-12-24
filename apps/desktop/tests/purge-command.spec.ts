@@ -15,7 +15,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
-it('forwards the documented pnpm purge command through both package scripts to the real argument parser', async () => {
+it('blocks the upstream purge command before loading any release settings', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'desktop-purge-command-'))
   roots.push(directory)
   const scripts = join(directory, 'apps/desktop/scripts')
@@ -42,7 +42,7 @@ it('forwards the documented pnpm purge command through both package scripts to t
   }
   // Only command forwarding and parsing are under test; all external work fails closed.
   const stubs = {
-    'desktop-package-environment.mjs': "export const loadDesktopPackageEnvironment = () => ({ DSH_DESKTOP_AUTO_UPDATE_ENV: 'production' })",
+    'desktop-package-environment.mjs': "export const loadDesktopPackageEnvironment = () => { throw new Error('unexpected credentials read') }",
     'desktop-upload-plan.ts': "export const createDesktopUploadPlan = () => { throw new Error('unexpected installer read') }",
     'desktop-upload-run.ts': "export const uploadDesktopRelease = () => { throw new Error('unexpected upload') }",
     'desktop-release-tag.ts': "export const desktopReleaseTag = () => { throw new Error('unexpected tag') }; export const tagDesktopRelease = desktopReleaseTag",
@@ -60,9 +60,8 @@ it('forwards the documented pnpm purge command through both package scripts to t
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !/KEY|SECRET|TOKEN|PASSWORD|^NODE_OPTIONS$|^DSH_|^DOWNLOAD_|^PACKAGE_/iu.test(name)))
   const args = [join(root, 'node_modules/pnpm/bin/pnpm.mjs'), 'run', 'purge:latest', 'mac-arm64']
-  const result = await execute(process.execPath, args, { cwd: directory, env, timeout: 30_000 }).catch((error: unknown) => {
-    expect(error).not.toMatchObject({ killed: true })
-    throw error
-  })
-  expect(result.stdout).toContain('purge-submit: mac-arm64')
+  const result = execute(process.execPath, args, { cwd: directory, env, timeout: 30_000 })
+  await expect(result).rejects.toHaveProperty('code', 1)
+  await expect(result).rejects.toHaveProperty('stderr', expect.stringContaining('COS uploads and cache purges are disabled'))
+  await expect(result).rejects.toHaveProperty('stdout', expect.not.stringContaining('purge-submit'))
 })

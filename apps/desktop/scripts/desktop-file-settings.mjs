@@ -1,6 +1,6 @@
 /** Read file-owned packaging settings without loading packaging dependencies. */
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 
 const FILE_SETTINGS = ['DSH_DESKTOP_WINDOWS_CER_FILE', 'DSH_DESKTOP_WINDOWS_SIGNTOOL', 'APPLE_API_KEY', 'APPLE_KEYCHAIN', 'CSC_LINK']
@@ -17,7 +17,8 @@ export function readDesktopPackageSettings(path, accepts) {
     contents = readFileSync(path, 'utf8')
   }
   catch {
-    throw new Error(`desktop package: cannot read ${path}; copy ${path}.example and fill in the local settings`)
+    const template = basename(path) === '.env.macos' ? `${path}.veridsh.example` : `${path}.example`
+    throw new Error(`desktop package: cannot read ${path}; copy ${template} and fill in the local settings`)
   }
   let settings
   try {

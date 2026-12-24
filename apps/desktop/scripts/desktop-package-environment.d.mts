@@ -1,6 +1,12 @@
 /** Select local test defaults or platform release settings without changing the caller's environment. */
 
 /**
+ * Reject a mismatched application ID before build discovery or packaging.
+ * @param appId Application ID from the packaging environment.
+ */
+export function requireDesktopAppId(appId: string | undefined): void
+
+/**
  * Select local unsigned build defaults without reading dotenv files or inheriting release settings.
  * @param environment Parent environment, retained for build tools and networking.
  * @returns Unsigned build environment with the standard application identifier and no update policy.
