@@ -15,6 +15,10 @@ English | [中文](README.zh.md)
   <a href="https://github.com/vharness/veriDSH/actions/workflows/veridsh-ci.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/veridsh-ci.yml/badge.svg?branch=veriDSH"></a>
 </p>
 
+## News
+
+**December 24, 2026** · veriDSH Desktop now supports macOS on Apple silicon! Download it from GitHub Releases and give it a try. Happy Christmas Eve!
+
 ## Why veriDSH?
 
 You hit **Ctrl-C** halfway through a batch of tool calls. One file has already changed. Another call is waiting for permission. You give the agent new instructions. What happens when the old permission callback finally returns?
