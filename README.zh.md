@@ -15,6 +15,10 @@
   <a href="https://github.com/vharness/veriDSH/actions/workflows/veridsh-ci.yml"><img alt="veriDSH CI" src="https://github.com/vharness/veriDSH/actions/workflows/veridsh-ci.yml/badge.svg?branch=veriDSH"></a>
 </p>
 
+## 最新动态
+
+**2026 年 12 月 24 日** · veriDSH 桌面版现已支持 macOS（Apple 芯片）！欢迎前往 GitHub Releases 下载体验。祝大家平安夜快乐！
+
 ## 为什么选择 veriDSH？
 
 一批工具调用执行到一半，你按下了 **Ctrl-C**。一个文件已经修改，另一个工具还在等待授权。你给智能体下达了新指令。这时，之前的授权请求才收到批准，会发生什么？

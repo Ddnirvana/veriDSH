@@ -43,8 +43,11 @@ it('keeps branch and manual builds separate from tag-triggered Desktop builds', 
   expect(matrix).toContain('["ubuntu-24.04","macos-15-intel","macos-15"]')
 })
 
-it('limits signing to tags and manual veriDSH builds and keeps Windows unsigned', () => {
-  expect(desktop.on).toEqual({ workflow_call: { inputs: { sign_macos: { required: true, type: 'boolean' } } } })
+it('limits signing to tags and manual veriDSH builds', () => {
+  expect(desktop.on).toEqual({ workflow_call: { inputs: {
+    sign_macos: { required: true, type: 'boolean' },
+    build_windows: { default: true, type: 'boolean' },
+  } } })
   const mac = desktop.jobs.macos!
   expect(mac).toHaveProperty('environment', "${{ inputs.sign_macos && 'macos-signing' || 'desktop-unsigned' }}")
   expect(mac.steps[0]?.run).toBe('exit 1')
@@ -57,7 +60,11 @@ it('limits signing to tags and manual veriDSH builds and keeps Windows unsigned'
   expect(mac.steps).toContainEqual({ if: '${{ !inputs.sign_macos }}', run: 'pnpm run package:desktop --unsigned' })
   const cleanup = mac.steps.find(step => step.if === 'always() && inputs.sign_macos')
   expect(cleanup?.run).toContain('apps/desktop/.env.macos')
+})
+
+it('runs the unsigned Windows job only when enabled', () => {
   const windows = desktop.jobs.windows!
+  expect(windows).toHaveProperty('if', 'inputs.build_windows')
   expect(windows.steps).toContainEqual({ run: 'pnpm run package:desktop --unsigned' })
   expect(JSON.stringify(windows)).not.toContain('secrets.')
 })
@@ -84,7 +91,7 @@ it('creates drafts only on verified tag pushes after both reusable workflows suc
   expect(release.jobs.desktop).toEqual({
     uses: './.github/workflows/veridsh-desktop.yml',
     secrets: 'inherit',
-    with: { sign_macos: true },
+    with: { sign_macos: true, build_windows: false },
   })
   const publish = release.jobs.release!
   expect(publish).toMatchObject({ needs: ['ci', 'desktop'], permissions: { contents: 'write' } })
@@ -93,6 +100,18 @@ it('creates drafts only on verified tag pushes after both reusable workflows suc
   expect(script).toContain('gh release create "$tag" --verify-tag --draft')
   expect(script).toContain("jq -e '.isDraft'")
   expect(script).toContain('gh release upload "$tag" "${files[@]}" "$checksums"')
+})
+
+it('requires three CLI archives and four macOS files without a Windows installer', () => {
+  const script = release.jobs.release!.steps.at(-1)!.run!
+  expect(script).toContain('shopt -s failglob')
+  const files = script.match(/^files=\(([^)]+)\)/mu)?.[1]
+  expect(files?.trim().split(/\s+/u)).toEqual([
+    'veriDSH-*.tar.gz', 'veriDSH-*-mac-arm64.dmg', 'veriDSH-*-mac-arm64.zip',
+    'veriDSH-*-mac-arm64.zip.blockmap', 'stable-mac.yml',
+  ])
+  expect(script).not.toContain('.exe')
+  expect(script).toContain('test "${#files[@]}" -eq 7')
 })
 
 it('includes the Wasm kernel and manifest in the release checksums and leaves source archives to GitHub', () => {

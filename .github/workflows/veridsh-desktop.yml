@@ -5,6 +5,9 @@ on:
       sign_macos:
         required: true
         type: boolean
+      build_windows:
+        default: true
+        type: boolean
 permissions:
   contents: read
 env:
@@ -116,6 +119,7 @@ jobs:
         run: node apps/desktop/scripts/verify-macos-release.mjs dist
 
   windows:
+    if: inputs.build_windows
     runs-on: windows-2025
     environment: desktop-unsigned
     steps:

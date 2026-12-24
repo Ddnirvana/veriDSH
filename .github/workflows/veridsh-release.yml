@@ -13,6 +13,7 @@ jobs:
     secrets: inherit
     with:
       sign_macos: true
+      build_windows: false
 
   release:
     needs: [ci, desktop]
@@ -42,9 +43,9 @@ jobs:
             mv "veriDSH-$target.tar.gz" "veriDSH-$tag-$target.tar.gz"
           done
           shopt -s failglob
-          files=(veriDSH-*.tar.gz veriDSH-*-mac-arm64.dmg veriDSH-*-win-x64-unsigned.exe
+          files=(veriDSH-*.tar.gz veriDSH-*-mac-arm64.dmg
             veriDSH-*-mac-arm64.zip veriDSH-*-mac-arm64.zip.blockmap stable-mac.yml)
-          test "${#files[@]}" -eq 8
+          test "${#files[@]}" -eq 7
 
           sdk="$GITHUB_WORKSPACE/vendor/vharness-dist/sdk/dsh"
           wasm="vh_dsh_wasm-$tag.wasm"
