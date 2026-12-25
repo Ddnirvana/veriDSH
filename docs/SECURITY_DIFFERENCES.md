@@ -17,9 +17,9 @@ pnpm test
 
 The [maintenance guide](UPSTREAM_SYNC.md) explains how to check the runtime inventory, build the CLI and compare the fork with upstream.
 
-## Compatibility at RC.4
+## Compatibility at RC.5
 
-The upstream test command retains the original assertions and can return a nonzero status for the nine cases below. Compare with upstream `22a53e17f6` under the same user, filesystem and operating system.
+The upstream test command retains the original assertions and can return a nonzero status for the nine cases below. Compare with upstream `42235f1263` under the same user, filesystem and operating system.
 
 | Upstream fixture | Cases | veriDSH behavior |
 |---|---:|---|
