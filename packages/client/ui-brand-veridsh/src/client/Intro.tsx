@@ -8,7 +8,7 @@ import css from './Intro.module.css'
 /** Keep embedded conversations out of the introduction without changing the composer layout. */
 export function HeroFrame({ hero, children }: HeroFrameOwnerProps & { children: ReactNode }) {
   return (
-    <div className={css.intro} data-veridsh-home={hero || undefined}>
+    <div className={css.heroContents} data-veridsh-home={hero || undefined}>
       {hero && <span className={css.axis} aria-hidden="true" />}
       {children}
     </div>
