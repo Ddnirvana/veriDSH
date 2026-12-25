@@ -3,12 +3,12 @@ import { Context } from '@deepseek-ai/cordis'
 import { expect, it, vi } from 'vitest'
 import { mountClient } from '../src/mount.ts'
 
-it('unmounts before the layout removes its root slot and remounts on replacement', async () => {
+it.each(['layout', 'conversation'])('unmounts before %s withdraws and remounts on replacement', async (service) => {
   const ctx = new Context()
   const events: string[] = []
-  const layout = () => ctx.plugin({
+  const provider = () => ctx.plugin({
     apply(scope: Context) {
-      scope.reflect.provide('layout', {})
+      scope.reflect.provide(service, {})
       scope.effect(() => {
         events.push('register')
         return () => { events.push('unregister') }
@@ -26,12 +26,12 @@ it('unmounts before the layout removes its root slot and remounts on replacement
         })
       },
     })
-    const first = layout()
+    const first = provider()
     await first
     await mountClient(ctx, document.createElement('div'))
     await first.dispose()
     expect(events).toEqual(['register', 'mount', 'unmount', 'unregister'])
-    await layout()
+    await provider()
     await vi.waitFor(() => expect(events.slice(4)).toEqual(['register', 'mount']))
   } finally {
     await ctx.fiber.dispose()
