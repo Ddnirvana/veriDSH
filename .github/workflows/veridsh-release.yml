@@ -4,6 +4,8 @@ on:
     tags: ['v*-verified*']
 permissions:
   contents: read
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
 jobs:
   ci:
     uses: ./.github/workflows/veridsh-ci.yml
