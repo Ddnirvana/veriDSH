@@ -71,6 +71,7 @@ jobs:
       - run: >-
           pnpm exec vitest run --maxWorkers=2 --testTimeout=30000 scripts/sedsh/spill.spec.ts
           packages/client/ui-brand-veridsh/tests/ packages/client/web/tests/veridsh-mount.client.spec.ts
+          packages/boot/app-boot/tests/veridsh-profile.spec.ts
           apps/desktop/tests/veridsh.spec.ts scripts/desktop-package-forms.spec.ts scripts/ci-workflow.spec.ts
           apps/desktop/tests/update-provider.spec.ts apps/desktop/tests/preload-app.spec.ts
           apps/desktop/tests/package-target-stages.spec.ts scripts/veridsh-workflows.spec.ts
