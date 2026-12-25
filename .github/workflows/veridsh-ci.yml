@@ -74,7 +74,7 @@ jobs:
           apps/desktop/tests/veridsh.spec.ts scripts/desktop-package-forms.spec.ts scripts/ci-workflow.spec.ts
           apps/desktop/tests/update-provider.spec.ts apps/desktop/tests/preload-app.spec.ts
           apps/desktop/tests/package-target-stages.spec.ts scripts/veridsh-workflows.spec.ts
-          apps/desktop/tests/verify-macos-release.spec.ts apps/desktop/tests/macos-release-staging.spec.ts
+          apps/desktop/tests/verify-macos-release.spec.ts apps/desktop/tests/macos-release-staging.spec.ts apps/desktop/tests/macos-package-preset.spec.ts
           apps/desktop/tests/desktop-build-version-discovery.spec.ts apps/desktop/tests/project-manager.spec.ts
           packages/session/session-persistence-jsonl/tests/v3-restart-migration.spec.ts
           packages/session/session-persistence-jsonl/tests/migration-refusal.spec.ts
