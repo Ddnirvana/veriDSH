@@ -86,6 +86,11 @@ jobs:
           packages/util/file-operations/tests/verified-publish.spec.ts
           packages/core/agent-loop/tests/ packages/core/session-store/tests/
           packages/core/tools/tests/ packages/core/scope/tests/ packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts
+      - name: Replay the PowerShell session without a description
+        if: runner.os == 'Linux'
+        run: |
+          pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+          pnpm run test:snapshot snapshots/session/headless.snapshot.ts -t pwsh-omitted-description
       - run: pnpm vh:pack-release
       - name: Check the extracted native archive
         shell: bash
