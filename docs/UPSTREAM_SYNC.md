@@ -4,7 +4,7 @@ English | [中文](UPSTREAM_SYNC.zh.md)
 
 ## Branches and compatibility
 
-[veriDSH](https://github.com/vharness/veriDSH) is an independent repository. Its default branch is `veriDSH`. This tree combines [RC.5](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5) (`42235f1263`) with the 258 commits already integrated through [DeepSeek Harness PR #10732](https://github.com/deepseek-ai/deepseek-harness/pull/10732) (`9e7a095561`). The two lines diverged at RC.4. Use the tag to check release behavior and the earlier integration to isolate changes on the development line.
+[veriDSH](https://github.com/vharness/veriDSH) is an independent repository. Its default branch is `veriDSH`. This tree combines [RC.5](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5) with the 258 commits already integrated through [DeepSeek Harness PR #10732](https://github.com/deepseek-ai/deepseek-harness/pull/10732). The two lines diverged at RC.4. Use the tag to check release behavior and the earlier integration to isolate changes on the development line.
 
 ## Check the distribution
 
@@ -40,7 +40,7 @@ git merge --no-ff FETCH_HEAD
 
 For [Desktop](../apps/desktop/README.md#package), check the veriDSH identity, installer numbering and shared profile. Confirm that the upstream packaging, publication and rollout jobs still skip this repository. The veriDSH workflow runs focused plugin and Session migration tests on pull requests. It reserves installer builds for release candidate branches, release tags and selected manual runs.
 
-Check each integration point in `docs/sedsh/ARCHITECTURE.md` and regenerate affected catalogs. Run the build and checks above, then `pnpm test`. Compare failed cases with the exact fetched commit and the documented policy differences in `docs/SECURITY_DIFFERENCES.md` before advancing the branch.
+Check each integration point in `docs/sedsh/ARCHITECTURE.md` and regenerate affected catalogs. Run the build and checks above, then `pnpm test`. Compare failed cases with the exact fetched commit and the [documented policy differences](SECURITY_DIFFERENCES.md) before advancing the branch.
 
 ## Runtime updates
 

@@ -4,7 +4,7 @@
 
 ## 分支与兼容性
 
-[veriDSH](https://github.com/vharness/veriDSH) 是独立仓库，默认分支为 `veriDSH`。当前源码合并了 [RC.5](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5)（`42235f1263`），也保留了此前同步到 [DeepSeek Harness PR #10732](https://github.com/deepseek-ai/deepseek-harness/pull/10732)（`9e7a095561`）的 258 个提交。两条分支从 RC.4 分叉。检查发布行为时以标签为准，排查开发分支上的变化时再对照此前同步的版本。
+[veriDSH](https://github.com/vharness/veriDSH) 是独立仓库，默认分支为 `veriDSH`。当前源码合并了 [RC.5](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5)，也保留了此前同步到 [DeepSeek Harness PR #10732](https://github.com/deepseek-ai/deepseek-harness/pull/10732)的 258 个提交。两条分支从 RC.4 分叉。检查发布行为时以标签为准，排查开发分支上的变化时再对照此前同步的版本。
 
 ## 检查发行包
 
@@ -40,7 +40,7 @@ git merge --no-ff FETCH_HEAD
 
 检查 [Desktop](../apps/desktop/README.zh.md#package) 的 veriDSH 应用身份、安装包编号和共享配置。确认上游打包、发布和灰度更新任务仍会跳过本仓库。veriDSH 工作流在 PR 上运行插件与会话迁移专项测试。安装包仅在候选发布分支、发布标签和手动勾选时构建。
 
-逐项检查英文文档 `docs/sedsh/ARCHITECTURE.md` 列出的集成点，重新生成受影响的目录。运行上面的构建和检查命令，再运行 `pnpm test`。推进分支前，将失败用例与本次拉取的上游提交和英文文档 `docs/SECURITY_DIFFERENCES.md` 中的已知策略差异逐一比对。
+逐项检查英文文档 `docs/sedsh/ARCHITECTURE.md` 列出的集成点，重新生成受影响的目录。运行上面的构建和检查命令，再运行 `pnpm test`。推进分支前，将失败用例与本次拉取的上游提交和[已知安全策略差异](SECURITY_DIFFERENCES.zh.md)逐一比对。
 
 ## 更新运行时
 
